@@ -1,5 +1,7 @@
 # Forest Monitor — Ground–Air
 
+> **Research prototype — incomplete and under active development.** The reported field trial demonstrates the PIR-triggered flight sequence; planned sensing, imaging, smoke classification, and obstacle avoidance are not implemented here.
+
 This repository preserves the **Forest_Monitor_Field_Trial** version of the ground station. The project connects an ESP32/PIR ground alert to an ArduPilot quadcopter mission. The owner reported successful physical field flights with this version. The application code has been copied without changing its mission logic.
 
 ## Current implementation
@@ -31,7 +33,7 @@ These tests use mocked MAVLink connections; they do not fly an aircraft. Do not 
 
 ## Repository hygiene
 
-This is intended as a **private** repository. S1 coordinates are hard-coded in `app.py`, `engine.py`, and `field_mission.py`, so the repository still contains location information. Do not make it public without reviewing those coordinates and all other deployment details. Runtime logs, flight recordings, credentials, and local configuration files are excluded by `.gitignore`.
+S1 coordinates are hard-coded in `app.py`, `engine.py`, and `field_mission.py`, so the repository still contains location information. Do not make it public without reviewing those coordinates and all other deployment details. Runtime logs, flight recordings, credentials, and local configuration files are excluded by `.gitignore`.
 
 ## Next research steps
 
