@@ -12,6 +12,7 @@ class FakeM:
     MAV_CMD_REQUEST_MESSAGE=512
     MAV_CMD_NAV_TAKEOFF=22
     MAV_CMD_NAV_WAYPOINT=16
+    MAV_CMD_NAV_LOITER_TIME=19
     MAV_CMD_NAV_RETURN_TO_LAUNCH=20
     MAV_FRAME_GLOBAL_RELATIVE_ALT_INT=6
     MAV_FRAME_GLOBAL_RELATIVE_ALT=3
@@ -46,6 +47,36 @@ class FieldTests(unittest.TestCase):
         self.assertEqual(items[2][1],S1)
         self.assertEqual(items[-1][0],'RTL')
         self.assertTrue(all(distance_m(self.o.global_pos,p)<100 for k,p,_ in items if k!='RTL'))
+
+    def test_registered_target_and_optional_hold_are_uploaded(self):
+        target=(S1[0]+0.00005,S1[1]+0.00002)
+        self.f.start(100,target,10)
+        self.assertEqual(self.f.target,target)
+        self.assertEqual(self.f.items[2],('WAYPOINT',target,8.0))
+        self.assertEqual(self.f.items[3],('HOLD',target,8.0))
+        self.f.handle(msg('MISSION_REQUEST_INT',seq=0,mission_type=0),100)
+        for i in range(1,4):
+            self.f.handle(msg('MISSION_REQUEST_INT',seq=i,mission_type=0),100)
+        args=self.o.c.mav.mission_item_int_send.call_args.args
+        self.assertEqual(args[4],19)
+        self.assertEqual(args[7],10)
+
+    def test_hold_readback_mismatch_blocks_arming(self):
+        self.f.start(100,hold_seconds=10)
+        for i in range(len(self.f.items)):
+            self.f.handle(msg('MISSION_REQUEST_INT',seq=i,mission_type=0),100)
+        self.f.handle(msg('MISSION_ACK',type=0,mission_type=0),100)
+        self.f.handle(msg('MISSION_COUNT',count=len(self.f.items),mission_type=0),100)
+        for i in (1,2):
+            kind,point,alt=self.f.items[i]
+            self.f.handle(msg('MISSION_ITEM_INT',seq=i,mission_type=0,
+                              command=22 if kind=='TAKEOFF' else 16,
+                              x=round(point[0]*1e7),y=round(point[1]*1e7),z=alt),100)
+        point=self.f.items[3][1]
+        self.f.handle(msg('MISSION_ITEM_INT',seq=3,mission_type=0,command=19,
+                          x=round(point[0]*1e7),y=round(point[1]*1e7),z=8,param1=3),100)
+        self.assertEqual(self.f.state,'IDLE')
+        self.o.c.mav.set_mode_send.assert_not_called()
 
     def test_reject_unprotected_radio_or_gcs_link(self):
         self.o.parameters['FS_OPTIONS']=16

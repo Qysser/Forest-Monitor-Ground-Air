@@ -75,6 +75,7 @@ class Controller(threading.Thread):
         self.real_stable = None
         self.real_gps_ok = False
         self.field = None
+        self.airborne_notified = False
 
     def real_transition(self, stage, now, timeout=30):
         self.real_stage=stage
@@ -89,9 +90,10 @@ class Controller(threading.Thread):
             round(target[0]*1e7),round(target[1]*1e7),5.0,
             0,0,0,0,0,0,0,0)
 
-    def real_start(self, now):
+    def real_start(self, now, target=None, hold_seconds=0):
         if self.field is not None:
-            return self.field.start(now)
+            self.airborne_notified=False
+            return self.field.start(now,target,hold_seconds)
         if self.simulation or self.real_stage!='IDLE' or self.active or self.armed:
             self.log('Automatic S1 mission refused: mission active or vehicle armed.')
             return
@@ -247,6 +249,8 @@ class Controller(threading.Thread):
                 f.write(json.dumps(row)+'\n')
         except OSError as exc:
             self.log(f'Log write failed: {exc}')
+        if name.startswith('real_mission_'):
+            self.emit('mission_event',row)
 
     def transition(self, name, seconds=45):
         self.stage = name
@@ -433,6 +437,9 @@ class Controller(threading.Thread):
                             self.relative_alt=m.relative_alt/1000
                             self.global_at=now
                             self.emit('global_position',f'{lat:.7f}, {lon:.7f} | relative altitude {self.relative_alt:.1f} m')
+                            if self.active and self.armed and self.relative_alt>2 and not self.airborne_notified:
+                                self.airborne_notified=True
+                                self.emit('airborne',self.relative_alt)
                     elif kind=='SYS_STATUS':
                         if m.voltage_battery!=65535: self.emit('battery',m.voltage_battery/1000)
                     elif kind=='STATUSTEXT': self.log(m.text)
@@ -458,7 +465,10 @@ class Controller(threading.Thread):
                     if action=='START': self.start_mission(payload,now)
                     elif action=='REAL_GOTO_S1': self.real_goto_s1(now)
                     elif action=='REAL_RTL': self.real_rtl(now)
-                    elif action=='REAL_AUTO_S1': self.real_start(now)
+                    elif action=='REAL_AUTO_S1':
+                        if isinstance(payload,dict):
+                            self.real_start(now,payload.get('target'),payload.get('hold_seconds',0))
+                        else:self.real_start(now,payload)
                     elif action=='LAND' and self.simulation and self.verified and self.armed: self.land('Operator requested early landing')
                     elif action=='STOP':
                         if self.active or self.armed: self.log('Disconnect refused while mission active or armed')

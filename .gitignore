@@ -6,6 +6,9 @@ venv/
 .env.*
 *.log
 *.jsonl
+/sensors.json
+/settings.json
+captures/
 *.tlog
 *.bin
 *.param

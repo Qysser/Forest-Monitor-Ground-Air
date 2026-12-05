@@ -22,10 +22,12 @@ def loop_points(center=S1):
             for n,e in ((3,0),(3,3),(-3,3),(-3,-3),(3,-3),(3,0))]
 
 
-def build_plan(origin, target=S1):
+def build_plan(origin, target=S1, hold_seconds=0):
     """ArduPilot reserves seq 0 for HOME; first executable item is TAKEOFF at seq 1."""
+    if not 0 <= hold_seconds <= 30:
+        raise ValueError('Hold must be between 0 and 30 seconds')
     return [('HOME', origin, 0.0), ('TAKEOFF', origin, TAKEOFF_M),
-            ('WAYPOINT', target, TAKEOFF_M)] + [
+            ('WAYPOINT', target, TAKEOFF_M)] + ([('HOLD', target, TAKEOFF_M)] if hold_seconds else []) + [
         ('WAYPOINT', point, TAKEOFF_M) for point in loop_points(target)
     ] + [('RTL', (0.0,0.0), 0.0)]
 
@@ -37,6 +39,8 @@ class FieldMission:
         self.deadline = 0.0
         self.items = []
         self.origin = None
+        self.target = S1
+        self.hold_seconds = 0
         self.arm_time = 0.0
         self.current_seq = -1
         self.upload_last = -1
@@ -71,7 +75,7 @@ class FieldMission:
         self.o.emit('busy',False)
         self.transition('IDLE',now)
 
-    def start(self, now):
+    def start(self, now, target=None, hold_seconds=0):
         o=self.o
         if now<self.ground_cancel_until:
             o.log('Field mission refused: wait for earlier arming cancellation to settle.');return
@@ -103,7 +107,12 @@ class FieldMission:
         if reasons:
             o.log('Field mission refused: '+'; '.join(reasons));return
         self.origin=tuple(o.global_pos)
-        self.items=build_plan(self.origin)
+        self.target=tuple(target) if target is not None else S1
+        self.hold_seconds=hold_seconds
+        if (len(self.target)!=2 or not all(math.isfinite(v) for v in self.target)
+                or not -90<=self.target[0]<=90 or not -180<=self.target[1]<=180):
+            o.log('Field mission refused: invalid registered sensor location.');return
+        self.items=build_plan(self.origin,self.target,hold_seconds)
         longest=max(distance_m(self.origin,point) for kind,point,_ in self.items if kind!='RTL')
         if longest>MAX_DISTANCE_M:
             o.log(f'Field mission refused: farthest point {longest:.1f} m from launch (limit 100 m).');return
@@ -111,7 +120,7 @@ class FieldMission:
         o.active=True
         o.emit('busy',True)
         o.emit('home',self.origin)
-        o.event('real_mission_start',sensor='S1',origin=self.origin,target=S1,
+        o.event('real_mission_start',sensor='S1',origin=self.origin,target=self.target,
                 farthest_m=longest,plan=self.items)
         o.log(f'Launch GPS saved: {self.origin[0]:.7f}, {self.origin[1]:.7f}. Uploading onboard AUTO mission.')
         o.c.mav.mission_count_send(o.system,o.component,len(self.items),0)
@@ -124,12 +133,13 @@ class FieldMission:
         cmd={'HOME':self.M.MAV_CMD_NAV_WAYPOINT,
              'TAKEOFF':self.M.MAV_CMD_NAV_TAKEOFF,
              'WAYPOINT':self.M.MAV_CMD_NAV_WAYPOINT,
+             'HOLD':self.M.MAV_CMD_NAV_LOITER_TIME,
              'RTL':self.M.MAV_CMD_NAV_RETURN_TO_LAUNCH}[kind]
         lat,lon=point
         frame=(self.M.MAV_FRAME_GLOBAL_RELATIVE_ALT if legacy
                else self.M.MAV_FRAME_GLOBAL_RELATIVE_ALT_INT)
         args=(self.o.system,self.o.component,seq,frame,
-              cmd,int(seq==1),1,0,0,0,0)
+              cmd,int(seq==1),1,self.hold_seconds if kind=='HOLD' else 0,0,0,0)
         if legacy:
             self.o.c.mav.mission_item_send(*args,lat,lon,alt,0)
         else:
@@ -165,12 +175,15 @@ class FieldMission:
             expected_kind, expected_point, expected_alt=self.items[m.seq]
             expected_cmd={'TAKEOFF':self.M.MAV_CMD_NAV_TAKEOFF,
                           'WAYPOINT':self.M.MAV_CMD_NAV_WAYPOINT,
+                          'HOLD':self.M.MAV_CMD_NAV_LOITER_TIME,
                           'RTL':self.M.MAV_CMD_NAV_RETURN_TO_LAUNCH}[expected_kind]
             lat,lon=((m.x/1e7,m.y/1e7) if kind=='MISSION_ITEM_INT' else (m.x,m.y))
             valid=(m.command==expected_cmd and
                    (expected_kind=='RTL' or abs(m.z-expected_alt)<0.3))
-            if expected_kind=='WAYPOINT':
+            if expected_kind in ('WAYPOINT','HOLD'):
                 valid=valid and distance_m((lat,lon),expected_point)<1.0
+            if expected_kind=='HOLD':
+                valid=valid and abs(m.param1-self.hold_seconds)<0.2
             if not valid:
                 self.fail(f'readback item {m.seq} differs from planned {expected_kind}',now);return
             self.verify_seq+=1
@@ -200,6 +213,8 @@ class FieldMission:
             self.transition('WAIT_AUTO',now,10)
         elif kind=='MISSION_ITEM_REACHED' and self.state=='MONITOR':
             self.o.log(f'Onboard item reached: {m.seq}')
+            if m.seq==2:
+                self.o.emit('sensor_arrival',{'sensor':'S1','target':self.target})
         elif kind=='COMMAND_ACK' and self.state in ('WAIT_ARM','WAIT_HOME'):
             if m.command==self.M.MAV_CMD_COMPONENT_ARM_DISARM and m.result not in (0,5):
                 self.fail(f'arming command rejected ({m.result})',now)
