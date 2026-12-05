@@ -50,7 +50,7 @@ class FieldTests(unittest.TestCase):
 
     def test_registered_target_and_optional_hold_are_uploaded(self):
         target=(S1[0]+0.00005,S1[1]+0.00002)
-        self.f.start(100,target,10)
+        self.f.start(100,target,18)
         self.assertEqual(self.f.target,target)
         self.assertEqual(self.f.items[2],('WAYPOINT',target,8.0))
         self.assertEqual(self.f.items[3],('HOLD',target,8.0))
@@ -59,7 +59,15 @@ class FieldTests(unittest.TestCase):
             self.f.handle(msg('MISSION_REQUEST_INT',seq=i,mission_type=0),100)
         args=self.o.c.mav.mission_item_int_send.call_args.args
         self.assertEqual(args[4],19)
-        self.assertEqual(args[7],10)
+        self.assertEqual(args[7],18)
+
+    def test_arrival_event_fires_at_sensor_waypoint(self):
+        self.f.start(100,hold_seconds=18)
+        self.f.state='MONITOR'
+        self.f.handle(msg('MISSION_ITEM_REACHED',seq=2),102)
+        self.o.event.assert_called_once()  # mission start is the only persisted event
+        self.assertIn(('sensor_arrival',{'sensor':'S1','target':S1}),
+                      list(self.o.output.queue))
 
     def test_hold_readback_mismatch_blocks_arming(self):
         self.f.start(100,hold_seconds=10)

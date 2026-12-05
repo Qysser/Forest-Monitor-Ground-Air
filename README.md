@@ -9,7 +9,7 @@ The original successful field-trial commit remains the reference version. This b
 - A local `sensors.json` registry. S1 starts with the previous coordinates; updates are saved between application runs. The current real-flight path still responds only to S1. Other sensor IDs can be registered but do not launch missions.
 - An opt-in phone page on the same local network. Press **Start phone sensor page** and open the URL shown in the desktop app. Register S1 while beside it, then independently check the displayed coordinates on a map. The phone browser's automatic GPS button normally requires HTTPS; this local HTTP page always supports manual coordinate entry from a map app. The page uses a random session token, but local HTTP is not encrypted. Use a trusted private network.
 - The real mission snapshots the registered S1 coordinates when a motion alert arrives. The existing fresh GPS, autopilot parameter and 100 m route checks remain. Changing a sensor location is refused while the aircraft is active or automatic S1 dispatch is enabled.
-- An **optional**, default-off 10-second `LOITER_TIME` at S1. This reserves roughly 3 seconds to settle and a capture window for camera integration. It has not been validated on the physical aircraft, and checking the box does not itself capture images or video. The saved field-trial mission remains unchanged when the box is off.
+- An **optional**, default-off 18-second `LOITER_TIME` at S1. When a camera address is configured and the camera serves the standard Espressif CameraWebServer endpoints, mission item 2 triggers a background worker: wait 3 seconds, request three JPEG stills, then save roughly five seconds of the MJPEG stream to MP4 on the laptop. Failed capture does not modify the aircraft's onboard route. The new hold and camera path have not been validated in flight; the saved field-trial mission remains unchanged when the box is off.
 - A photo review path using the user's separate MobileNetV3-Small checkpoint. Press **Select smoke model**, then **Review photos**, or select photos on the phone page. Two images classified as smoke produce a red **POSSIBLE FIRE** notice that requires operator review; this is not a validated wildfire detection rate. Two images classified as no smoke produce **No smoke detected in received images**, which is limited to those images.
 - A local notification log (`notifications.jsonl`) and phone page showing launch, arrival, image assessment and video availability while the page is open. This page polls the ground app; it does not provide background operating-system push notifications. Images and videos are saved under `captures/` and can be opened from the phone page. The desktop app can attach an existing MP4 manually.
 
@@ -19,11 +19,17 @@ Use the Python environment that already runs the separate smoke classifier and h
 
 ### Camera upload interface
 
-The phone page also accepts authenticated uploads from a camera bridge using `POST /upload?token=<session-token>` with a raw JPEG (`Content-Type: image/jpeg`), PNG or MP4 body. It returns a JSON file name. JPEG/PNG uploads are classified automatically when a checkpoint is selected; MP4 is available for operator review. Photo limit: 20 MB; MP4 limit: 100 MB. The token is in the phone URL. **The owner reports that the aircraft ESP32 camera works, but its current firmware and communication interface have not been supplied.** This branch does not yet include ESP32 camera firmware or a command link. Automatic capture at S1 and five-second recording remain unverified until integrated and bench tested.
+The phone page also accepts authenticated uploads using `POST /upload?token=<session-token>` with a raw JPEG (`Content-Type: image/jpeg`), PNG or MP4 body. It returns a JSON file name. JPEG/PNG uploads are classified automatically when a checkpoint is selected; MP4 is available for operator review. Photo limit: 20 MB; MP4 limit: 100 MB. The token is in the phone URL.
+
+### Existing ESP32 camera server
+
+This branch uses the camera's existing Wi-Fi server, if it runs Espressif's Arduino `CameraWebServer` sketch. Enter its **base HTTP address** (`http://CAMERA_IP` or `http://CAMERA_IP:PORT`) in the desktop app and press **Save camera URL**, then **Test photo** while the aircraft is on the bench. The standard sketch exposes `/capture` at that port and `/stream` on the following port. The laptop must reach the camera over Wi-Fi at the target. `requirements-camera.txt` adds OpenCV for MP4 recording. It is installed separately using the same Python environment as the app.
+
+The owner clarified that the camera on the small drone is an **ESP32-CAM with OV2640**, programmed using Arduino IDE. This HTTP client does not depend on camera pin assignments, but the currently working Arduino sketch must already have the correct pins and Wi-Fi setup for that board. No camera firmware is flashed by this branch. If the running firmware does not expose these endpoints, the application will show a capture failure; adapting its firmware remains necessary. The five-second MP4 writer and Wi-Fi link have not been tested with the actual board.
 
 ### Verification
 
-`python -m unittest -v test_field_mission.py test_mobile_and_review.py` checks mission construction/readback with a mocked MAVLink connection, sensor persistence, token access and media upload. These checks do **not** validate the new hold in flight, the smoke model on field images, or ESP32 camera operation.
+`python -m unittest -v test_field_mission.py test_mobile_and_review.py test_camera_capture.py` checks mission construction/readback with a mocked MAVLink connection, sensor persistence, token access and media upload, and fetches JPEG images from a local test server. These checks do **not** validate the new hold in flight, the MP4 writer on the actual ESP32 stream, the smoke model on field images, or airborne Wi-Fi coverage.
 
 This repository preserves the **Forest_Monitor_Field_Trial** version of the ground station. The project connects an ESP32/PIR ground alert to an ArduPilot quadcopter mission. The owner reported successful physical field flights with this version. The application code has been copied without changing its mission logic.
 
@@ -35,12 +41,13 @@ This repository preserves the **Forest_Monitor_Field_Trial** version of the grou
 - After an enabled motion alert and required checks, upload and verify an onboard AUTO mission: take off, visit S1, fly a small square around it, and return to the recorded launch location by RTL.
 - Log sensor events locally in `events.jsonl` (ignored by Git).
 
-**Scope:** PIR detects motion, not fire. This branch can review imported images and receive uploads, but the drone camera is not connected to the app yet. It does not provide obstacle avoidance, LoRa ground stations, wireless charging, or an airborne communications relay.
+**Scope:** PIR detects motion, not fire. This branch can review imported images, receive uploads and request media from a compatible reachable camera server. It does not provide obstacle avoidance, LoRa ground stations, wireless charging, or an airborne communications relay.
 
 ## Run on Windows
 
 ```powershell
 py -m pip install -r requirements.txt
+py -m pip install -r requirements-camera.txt
 py app.py
 ```
 
@@ -49,7 +56,7 @@ Close any other software holding `COM9` or `COM11`. Read [the original field-tri
 ## Tests
 
 ```powershell
-py -m unittest test_field_mission.py
+py -m unittest test_field_mission.py test_mobile_and_review.py test_camera_capture.py
 ```
 
 These tests use mocked MAVLink connections; they do not fly an aircraft. Do not confuse them with the owner's observed field test.
@@ -60,4 +67,4 @@ The repository is currently **private**. Earlier S1 coordinates were present whi
 
 ## Next research steps
 
-Connect and bench-test a real camera, verify the optional hover mission in a controlled environment, add wildfire-relevant air measurements, measure alert-to-evidence latency and energy use, and compare ground-only with ground-plus-air confirmation. Keep prospective features distinct from measured results.
+Bench-test the camera server and MP4 output, verify the optional hold mission in a controlled environment, add wildfire-relevant air measurements, measure alert-to-evidence latency and energy use, and compare ground-only with ground-plus-air confirmation. Keep prospective features distinct from measured results.

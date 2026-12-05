@@ -3,6 +3,7 @@ import json
 import os
 import shutil
 import threading
+import time
 import tkinter as tk
 import uuid
 from tkinter import ttk, filedialog, messagebox
@@ -12,6 +13,7 @@ from PIL import Image, ImageTk, ImageOps
 from engine import Controller, SENSORS
 from phone_portal import PhonePortal
 from sensor_registry import SensorRegistry
+from camera_capture import camera_urls, capture_photos, record_video
 import serial
 
 HERE=Path(__file__).resolve().parent
@@ -31,6 +33,8 @@ class App:
         self.auto_enabled=False
         self.image_results=[]
         self.latest_video=None
+        self.camera_job=None
+        self.camera_abort=threading.Event()
         self.registry=SensorRegistry(HERE/'sensors.json')
         self.portal=None
         settings_path=HERE/'settings.json'
@@ -38,6 +42,7 @@ class App:
         except (OSError,ValueError):settings={}
         model_path=os.environ.get('FOREST_SMOKE_CHECKPOINT') or settings.get('smoke_checkpoint')
         self.checkpoint=Path(model_path) if model_path else None
+        self.camera_url=tk.StringVar(value=settings.get('camera_url',''))
         root.title('Forest Monitor Ground–Air | Onboard field mission')
         root.geometry('1180x780')
         root.minsize(1000,720)
@@ -77,8 +82,13 @@ class App:
         ttk.Checkbutton(self.panel,text='Enable one onboard S1 mission on next MOTION alert (real COM11)',
                         variable=self.auto_s1).pack(anchor='w',pady=3)
         self.capture_hold=tk.BooleanVar(value=False)
-        ttk.Checkbutton(self.panel,text='Add 10 s stop at S1 (3 s settle + capture window; camera link pending)',
+        ttk.Checkbutton(self.panel,text='At S1: hold 18 s, settle 3 s, capture 3 photos and a 5 s clip',
                         variable=self.capture_hold).pack(anchor='w',pady=3)
+        camera_row=tk.Frame(self.panel,bg='#101e2c');camera_row.pack(fill='x',pady=3)
+        tk.Label(camera_row,text='Camera HTTP address:',bg='#101e2c',fg='white').pack(side='left')
+        ttk.Entry(camera_row,textvariable=self.camera_url,width=28).pack(side='left',padx=6)
+        ttk.Button(camera_row,text='Save camera URL',command=self.save_camera_url).pack(side='left')
+        ttk.Button(camera_row,text='Test photo',command=self.test_camera).pack(side='left',padx=6)
         self.sensor_location=tk.StringVar()
         self.update_location()
         tk.Label(self.panel,textvariable=self.sensor_location,bg='#101e2c',fg='#8ed6e6',anchor='w').pack(fill='x',pady=3)
@@ -173,9 +183,20 @@ class App:
             if self.auto_s1.get():
                 self.auto_s1.set(False)  # One alert per explicit enable; no repeated launches.
                 if self.controller and not self.controller.simulation and self.connected:
+                    camera_url=self.camera_url.get().strip() if self.capture_hold.get() else None
+                    if camera_url:
+                        try:camera_urls(camera_url)
+                        except ValueError as exc:
+                            self.notify('review_required','Camera configuration invalid; no mission sent')
+                            self.log(str(exc));return
+                    if self.capture_hold.get() and not camera_url:
+                        self.notify('review_required','Camera URL missing; no mission sent')
+                        return
+                    self.camera_job={'url':camera_url} if camera_url else None
+                    self.camera_abort.clear()
                     self.controller.requests.put(('REAL_AUTO_S1',{
                         'target':(location['latitude'],location['longitude']),
-                        'hold_seconds':10 if self.capture_hold.get() else 0}))
+                        'hold_seconds':18 if camera_url else 0}))
                     self.notify('dispatch','S1 motion alert: autonomous inspection requested')
                     self.log('S1: automatic mission requested; waiting for aircraft preflight checks.')
                 else:self.log('S1: automatic mission unavailable without real COM11 connection.')
@@ -215,12 +236,55 @@ class App:
         self.alert_label.configure(bg='#9e1d26' if kind=='possible_fire' else '#23445d')
         self.log(message)
 
+    def save_camera_url(self):
+        url=self.camera_url.get().strip()
+        if url:
+            try:camera_urls(url)
+            except ValueError as exc:self.log(str(exc));return
+        try:
+            settings_path=HERE/'settings.json'
+            try:settings=json.loads(settings_path.read_text(encoding='utf-8')) if settings_path.exists() else {}
+            except (OSError,ValueError):settings={}
+            settings['camera_url']=url
+            settings_path.write_text(json.dumps(settings),encoding='utf-8')
+            self.log('Camera address saved for this laptop')
+        except OSError as exc:self.log(f'Could not save camera address: {exc}')
+
+    def test_camera(self):
+        if self.busy or self.armed:
+            self.log('Camera test refused during an active aircraft mission.');return
+        url=self.camera_url.get().strip()
+        if not url:self.log('Enter the camera HTTP address first.');return
+        self.image_results=[]
+        threading.Thread(target=self.camera_worker,args=(url,True),daemon=True).start()
+
+    def camera_worker(self,url,test_only=False):
+        if not test_only:
+            time.sleep(3)
+            if self.camera_abort.is_set():return
+        try:
+            photos=capture_photos(url,HERE/'captures',count=1 if test_only else 3)
+            for path in photos:self.events.put(('media_uploaded',(path,'image/jpeg')))
+        except Exception as exc:
+            self.events.put(('camera_error','Photos unavailable: '+str(exc)))
+            return
+        if test_only or self.camera_abort.is_set():return
+        try:
+            path=record_video(url,HERE/'captures',duration=5)
+            self.events.put(('media_uploaded',(path,'video/mp4')))
+        except Exception as exc:
+            self.events.put(('camera_error','Video unavailable: '+str(exc)))
+
     def choose_model(self):
         path=filedialog.askopenfilename(filetypes=[('PyTorch checkpoint','*.pt *.pth')])
         if path:
             self.checkpoint=Path(path)
             try:
-                (HERE/'settings.json').write_text(json.dumps({'smoke_checkpoint':str(self.checkpoint)}),encoding='utf-8')
+                settings_path=HERE/'settings.json'
+                try:settings=json.loads(settings_path.read_text(encoding='utf-8')) if settings_path.exists() else {}
+                except (OSError,ValueError):settings={}
+                settings['smoke_checkpoint']=str(self.checkpoint)
+                settings_path.write_text(json.dumps(settings),encoding='utf-8')
             except OSError as exc:self.log(f'Could not save model selection: {exc}')
             self.log('Smoke model selected: '+self.checkpoint.name)
 
@@ -263,6 +327,17 @@ class App:
         shutil.copy2(path,target)
         self.latest_video=target.name
         self.notify('video','Operator video available for review',[target.name])
+        self.notify_combined_assessment()
+
+    def notify_combined_assessment(self):
+        if len(self.image_results)<2 or not self.latest_video:return
+        from smoke_review import review_outcome
+        outcome=review_outcome(self.image_results)
+        names=[Path(item['file']).name for item in self.image_results]+[self.latest_video]
+        message={'possible_fire':'POSSIBLE FIRE — inspect the images and video before reporting',
+                 'no_smoke_detected':'No smoke detected in received images; inspect the video',
+                 'review_required':'Mixed or uncertain images; inspect the video'}.get(outcome)
+        self.notify(outcome,message,names)
 
     def resize(self,event):
         if event.widget is not self.root:return
@@ -335,6 +410,7 @@ class App:
         if self.controller and not self.connected:
             self.log('Wait for connection attempt to finish.');return
         self.closing=True
+        self.camera_abort.set()
         self.sensor_stop.set()
         if self.portal:self.portal.stop()
         if self.controller:self.disconnect()
@@ -364,6 +440,10 @@ class App:
                 else:
                     self.latest_video=path.name
                     self.notify('video','Drone camera video received for operator review',[path.name])
+                    self.notify_combined_assessment()
+            elif kind=='camera_error':
+                self.notify('review_required','Camera capture incomplete; check the camera and Wi-Fi')
+                self.log(value)
             elif kind=='uploaded_photo_result':
                 from smoke_review import review_outcome
                 self.image_results.append(value)
@@ -377,12 +457,17 @@ class App:
                 self.notify(outcome,message,names)
             elif kind=='airborne':self.notify('launch',f'Drone airborne: {value:.1f} m above launch')
             elif kind=='sensor_arrival':
-                self.notify('arrival','Drone reached S1. Camera capture is not connected yet.')
+                self.notify('arrival','Drone reached S1; preparing inspection images')
+                if self.camera_job:
+                    url=self.camera_job['url']
+                    self.camera_job=None
+                    threading.Thread(target=self.camera_worker,args=(url,),daemon=True).start()
             elif kind=='mission_event':
                 if value['event']=='real_mission_start':
                     self.image_results=[]
                     self.latest_video=None
                 elif value['event']=='real_mission_end':
+                    self.camera_abort.set()
                     self.notify('mission',f"Mission ended: {value.get('result','unknown')}; verify aircraft status")
             elif kind=='photo_results':
                 results,outcome=value
@@ -411,6 +496,7 @@ class App:
             elif kind=='busy':self.busy=value
             elif kind=='stage':self.phase.set('Mission: '+value);self.log('Mission: '+value)
             elif kind=='stopped':
+                self.camera_abort.set()
                 unknown=self.busy or self.armed
                 self.controller=None
                 self.connected=self.verified=self.busy=self.armed=False
