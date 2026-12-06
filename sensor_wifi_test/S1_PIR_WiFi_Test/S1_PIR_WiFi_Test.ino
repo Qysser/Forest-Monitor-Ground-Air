@@ -10,6 +10,7 @@ const char *SENSOR_TOKEN = "YOUR_PRIVATE_TEST_TOKEN";
 
 const int PIR_PIN = 4;  // Confirmed by the existing working S1 sketch.
 const unsigned long WIFI_STATUS_MS = 10000;
+const unsigned long WIFI_RESTART_MS = 30000;
 const unsigned long SEND_RETRY_MS = 2500;
 const unsigned long DISCOVERY_RETRY_MS = 3000;
 const unsigned int QUEUE_CAPACITY = 8;
@@ -27,6 +28,7 @@ uint32_t bootId;
 uint32_t nextSequence = 1;
 int previousState = -1;
 unsigned long lastWiFiStatus = 0;
+unsigned long wifiOfflineSince = 0;
 unsigned long lastSendAttempt = 0;
 bool wasConnected = false;
 WiFiUDP discovery;
@@ -151,6 +153,18 @@ void loop() {
   if (!connected && now - lastWiFiStatus >= WIFI_STATUS_MS) {
     Serial.printf("S1 WIFI TEST: waiting for Wi-Fi (status=%d)\n", WiFi.status());
     lastWiFiStatus = now;
+  }
+  if (!connected) {
+    if (!wifiOfflineSince) wifiOfflineSince = now;
+    if (now - wifiOfflineSince >= WIFI_RESTART_MS) {
+      Serial.println("S1 WIFI TEST: restarting Wi-Fi attempt after 30 seconds");
+      WiFi.disconnect(false, false);  // Cancel an unfinished attempt before starting another.
+      delay(200);
+      WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+      wifiOfflineSince = millis();
+    }
+  } else {
+    wifiOfflineSince = 0;
   }
   if (connected) {
     pollDiscovery();
