@@ -13,7 +13,7 @@ from PIL import Image, ImageTk, ImageOps
 from engine import Controller, SENSORS
 from phone_portal import PhonePortal
 from sensor_registry import SensorRegistry
-from camera_capture import camera_urls, capture_photos, record_video
+from camera_capture import normalize_camera_base, capture_photos, record_video
 import serial
 
 HERE=Path(__file__).resolve().parent
@@ -185,7 +185,7 @@ class App:
                 if self.controller and not self.controller.simulation and self.connected:
                     camera_url=self.camera_url.get().strip() if self.capture_hold.get() else None
                     if camera_url:
-                        try:camera_urls(camera_url)
+                        try:camera_url=normalize_camera_base(camera_url)
                         except ValueError as exc:
                             self.notify('review_required','Camera configuration invalid; no mission sent')
                             self.log(str(exc));return
@@ -239,8 +239,9 @@ class App:
     def save_camera_url(self):
         url=self.camera_url.get().strip()
         if url:
-            try:camera_urls(url)
+            try:url=normalize_camera_base(url)
             except ValueError as exc:self.log(str(exc));return
+            self.camera_url.set(url)
         try:
             settings_path=HERE/'settings.json'
             try:settings=json.loads(settings_path.read_text(encoding='utf-8')) if settings_path.exists() else {}
@@ -255,6 +256,9 @@ class App:
             self.log('Camera test refused during an active aircraft mission.');return
         url=self.camera_url.get().strip()
         if not url:self.log('Enter the camera HTTP address first.');return
+        try:url=normalize_camera_base(url)
+        except ValueError as exc:self.log(str(exc));return
+        self.camera_url.set(url)
         self.image_results=[]
         threading.Thread(target=self.camera_worker,args=(url,True),daemon=True).start()
 

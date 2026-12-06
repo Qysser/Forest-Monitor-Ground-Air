@@ -7,7 +7,7 @@ from pathlib import Path
 
 from PIL import Image
 
-from camera_capture import camera_urls, capture_photos
+from camera_capture import camera_urls, capture_photos, normalize_camera_base
 
 
 class CameraCaptureTests(unittest.TestCase):
@@ -15,6 +15,9 @@ class CameraCaptureTests(unittest.TestCase):
         self.assertEqual(camera_urls("http://192.168.1.40"),
                          ("http://192.168.1.40:80/capture",
                           "http://192.168.1.40:81/stream"))
+        self.assertEqual(normalize_camera_base("192.168.1.40"),"http://192.168.1.40:80")
+        self.assertEqual(normalize_camera_base("http://192.168.1.40/capture"),"http://192.168.1.40:80")
+        self.assertEqual(normalize_camera_base("http://192.168.1.40:81/stream"),"http://192.168.1.40:80")
         with self.assertRaises(ValueError):
             camera_urls("https://example.com/capture")
 
