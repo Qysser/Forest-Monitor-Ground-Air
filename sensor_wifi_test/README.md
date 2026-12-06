@@ -10,10 +10,11 @@ control the drone.
 
 Use a private 2.4 GHz router or a Windows Mobile Hotspot configured for 2.4 GHz.
 The laptop and sensor must be on that **same local network**; internet access is
-not needed. Run `ipconfig` in PowerShell to find the laptop IPv4 address on that
-network. Do not copy the camera's IP: the Arduino sketch needs the **laptop's**
-IP. If the Windows firewall prompts for Python, allow it on **Private** networks
-only. Keep the receiver's PowerShell window open for the test.
+not needed. The sensor discovers the laptop over a UDP broadcast, so its IP may
+change. The hotspot/router must allow local devices to talk to one another (no
+client/AP isolation). If the Windows firewall prompts for Python, allow it on
+**Private** networks only. Discovery uses UDP 8767 and alerts use TCP 8766;
+both must be allowed on the private network. Keep the receiver running.
 
 ## 2. Start the laptop receiver
 
@@ -34,11 +35,12 @@ do not generate a new one unless you also reflash the ESP32.
 
 Back up the working sensor sketch first. Open
 `S1_PIR_WiFi_Test/S1_PIR_WiFi_Test.ino`. Set `WIFI_SSID`, `WIFI_PASSWORD`,
-`RECEIVER_URL` (for example `http://192.168.137.1:8766/sensor`, but use your
-actual laptop IP) and `SENSOR_TOKEN` to the same secret from step 2. Do not
+and `SENSOR_TOKEN` to the same secret from step 2. There is no laptop IP to
+set in the sketch. Do not
 commit the modified sketch containing credentials. Select your ESP32 board and
 the actual COM port, upload, then temporarily open Serial Monitor at 115200 baud.
-It should show `S1 WIFI TEST: connected; IP=...` and `laptop ACK ...`.
+It should show `S1 WIFI TEST: connected; IP=...`,
+`laptop discovered at ...`, and `laptop ACK ...`.
 
 Once uploaded, unplug from the laptop. Power the board from a 5 V USB power
 bank, keeping the PIR's existing VCC/OUT/GND wiring unchanged. Wi-Fi still
@@ -50,9 +52,12 @@ the receiver output with `events_test.jsonl`.
 ## Failure checks
 
 - No Wi-Fi connection: verify SSID, password, 2.4 GHz, and hotspot client access.
-- Connected but no ACK: verify laptop IPv4, port 8766, receiver running, matching
-  token, and Windows firewall Private-network rule. A duplicate request is
-  acknowledged without logging an extra event.
+- Connected but no `laptop discovered`: verify UDP 8767 is permitted through
+  Windows firewall on the private network and client isolation is off.
+- Discovered but no ACK: verify TCP 8766, receiver running, matching token,
+  and Windows firewall Private-network rule. A duplicate request is
+  acknowledged without logging an extra event. If the laptop IP changes, the
+  sketch rediscovers it after the first failed send; the event stays queued.
 - Power bank shuts off or ESP32 resets: verify its 5 V supply and the PIR's
   specified operating voltage; this test does not determine battery runtime.
 - If Wi-Fi is down, up to eight changes are buffered in RAM. An outage, power
