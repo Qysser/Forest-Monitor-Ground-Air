@@ -1,17 +1,19 @@
 // S1 bench test only. The laptop test receiver NEVER commands an aircraft.
-// Set these four values locally before upload. Never commit your passwords/token.
+// Set these three values locally before upload. Never commit your passwords/token.
 #include <WiFi.h>
+#include <WiFiUdp.h>
 #include <HTTPClient.h>
 
 const char *WIFI_SSID = "YOUR_2_4_GHZ_WIFI";
 const char *WIFI_PASSWORD = "YOUR_WIFI_PASSWORD";
-const char *RECEIVER_URL = "http://LAPTOP_IPV4:8766/sensor";
 const char *SENSOR_TOKEN = "YOUR_PRIVATE_TEST_TOKEN";
 
 const int PIR_PIN = 4;  // Confirmed by the existing working S1 sketch.
 const unsigned long WIFI_RETRY_MS = 5000;
 const unsigned long SEND_RETRY_MS = 2500;
+const unsigned long DISCOVERY_RETRY_MS = 3000;
 const unsigned int QUEUE_CAPACITY = 8;
+const unsigned int DISCOVERY_PORT = 8767;
 
 struct Event {
   bool motion;
@@ -27,6 +29,42 @@ int previousState = -1;
 unsigned long lastWiFiAttempt = 0;
 unsigned long lastSendAttempt = 0;
 bool wasConnected = false;
+WiFiUDP discovery;
+IPAddress receiverIP;
+bool receiverFound = false;
+unsigned long lastDiscoveryAttempt = 0;
+
+void discoverReceiver(unsigned long now) {
+  if (receiverFound || !count || WiFi.status() != WL_CONNECTED ||
+      now - lastDiscoveryAttempt < DISCOVERY_RETRY_MS) return;
+  lastDiscoveryAttempt = now;
+  IPAddress local = WiFi.localIP();
+  IPAddress mask = WiFi.subnetMask();
+  IPAddress broadcast(local[0] | (uint8_t)~mask[0],
+                      local[1] | (uint8_t)~mask[1],
+                      local[2] | (uint8_t)~mask[2],
+                      local[3] | (uint8_t)~mask[3]);
+  if (discovery.beginPacket(broadcast, DISCOVERY_PORT)) {
+    discovery.print(String("S1_DISCOVER ") + String(bootId, HEX) + " " + SENSOR_TOKEN);
+    discovery.endPacket();
+  }
+}
+
+void pollDiscovery() {
+  int bytes = discovery.parsePacket();
+  if (bytes <= 0) return;
+  char reply[160];
+  int size = discovery.read(reply, sizeof(reply) - 1);
+  if (size <= 0) return;
+  reply[size] = '\0';
+  String expected = String("S1_RECEIVER ") + String(bootId, HEX) + " " + SENSOR_TOKEN;
+  if (discovery.remotePort() == DISCOVERY_PORT && expected == reply) {
+    receiverIP = discovery.remoteIP();
+    receiverFound = true;
+    Serial.print("S1 WIFI TEST: laptop discovered at ");
+    Serial.println(receiverIP);
+  }
+}
 
 void enqueue(bool motion) {
   if (count == QUEUE_CAPACITY) {
@@ -39,11 +77,13 @@ void enqueue(bool motion) {
 }
 
 void sendOldest() {
-  if (!count || WiFi.status() != WL_CONNECTED) return;
+  if (!count || !receiverFound || WiFi.status() != WL_CONNECTED) return;
   WiFiClient client;
   HTTPClient http;
-  if (!http.begin(client, RECEIVER_URL)) {
-    Serial.println("S1 WIFI TEST: invalid receiver URL");
+  String url = String("http://") + receiverIP.toString() + ":8766/sensor";
+  if (!http.begin(client, url)) {
+    Serial.println("S1 WIFI TEST: receiver address unavailable");
+    receiverFound = false;
     return;
   }
   http.setTimeout(2000);
@@ -60,6 +100,7 @@ void sendOldest() {
     --count;
   } else {
     Serial.printf("S1 WIFI TEST: send failed (%d); will retry\n", status);
+    receiverFound = false;  // Find the laptop again if its address changed.
   }
 }
 
@@ -87,13 +128,24 @@ void loop() {
   if (connected && !wasConnected) {
     Serial.print("S1 WIFI TEST: connected; IP=");
     Serial.println(WiFi.localIP());
+    receiverFound = false;
+    discovery.stop();
+    discovery.begin(8768);
   }
-  if (!connected && wasConnected) Serial.println("S1 WIFI TEST: disconnected");
+  if (!connected && wasConnected) {
+    Serial.println("S1 WIFI TEST: disconnected");
+    receiverFound = false;
+    discovery.stop();
+  }
   wasConnected = connected;
   const unsigned long now = millis();
   if (!connected && now - lastWiFiAttempt >= WIFI_RETRY_MS) {
     WiFi.reconnect();
     lastWiFiAttempt = now;
+  }
+  if (connected) {
+    pollDiscovery();
+    discoverReceiver(now);
   }
   if (connected && count && now - lastSendAttempt >= SEND_RETRY_MS) {
     lastSendAttempt = now;
