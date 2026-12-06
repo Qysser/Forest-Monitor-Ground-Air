@@ -9,7 +9,7 @@ const char *WIFI_PASSWORD = "YOUR_WIFI_PASSWORD";
 const char *SENSOR_TOKEN = "YOUR_PRIVATE_TEST_TOKEN";
 
 const int PIR_PIN = 4;  // Confirmed by the existing working S1 sketch.
-const unsigned long WIFI_RETRY_MS = 5000;
+const unsigned long WIFI_STATUS_MS = 10000;
 const unsigned long SEND_RETRY_MS = 2500;
 const unsigned long DISCOVERY_RETRY_MS = 3000;
 const unsigned int QUEUE_CAPACITY = 8;
@@ -26,13 +26,20 @@ unsigned int count = 0;
 uint32_t bootId;
 uint32_t nextSequence = 1;
 int previousState = -1;
-unsigned long lastWiFiAttempt = 0;
+unsigned long lastWiFiStatus = 0;
 unsigned long lastSendAttempt = 0;
 bool wasConnected = false;
 WiFiUDP discovery;
 IPAddress receiverIP;
 bool receiverFound = false;
 unsigned long lastDiscoveryAttempt = 0;
+
+void onWiFiEvent(WiFiEvent_t event, WiFiEventInfo_t info) {
+  if (event == ARDUINO_EVENT_WIFI_STA_DISCONNECTED) {
+    Serial.printf("S1 WIFI TEST: Wi-Fi disconnected (reason=%u)\n",
+                  info.wifi_sta_disconnected.reason);
+  }
+}
 
 void discoverReceiver(unsigned long now) {
   if (receiverFound || !count || WiFi.status() != WL_CONNECTED ||
@@ -110,8 +117,10 @@ void setup() {
   bootId = esp_random();
   Serial.println("FOREST_MONITOR_READY");
   WiFi.mode(WIFI_STA);
+  WiFi.onEvent(onWiFiEvent);
+  WiFi.setAutoReconnect(true);
   WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
-  lastWiFiAttempt = millis();
+  Serial.println("S1 WIFI TEST: joining Wi-Fi; check SSID, password and 2.4 GHz");
 }
 
 void loop() {
@@ -139,9 +148,9 @@ void loop() {
   }
   wasConnected = connected;
   const unsigned long now = millis();
-  if (!connected && now - lastWiFiAttempt >= WIFI_RETRY_MS) {
-    WiFi.reconnect();
-    lastWiFiAttempt = now;
+  if (!connected && now - lastWiFiStatus >= WIFI_STATUS_MS) {
+    Serial.printf("S1 WIFI TEST: waiting for Wi-Fi (status=%d)\n", WiFi.status());
+    lastWiFiStatus = now;
   }
   if (connected) {
     pollDiscovery();
