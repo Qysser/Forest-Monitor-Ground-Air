@@ -51,7 +51,13 @@ the receiver output with `events_test.jsonl`.
 
 ## Failure checks
 
-- No Wi-Fi connection: verify SSID, password, 2.4 GHz, and hotspot client access.
+- No Wi-Fi connection: verify SSID and password character for character,
+  2.4 GHz network (the standard ESP32 cannot join a 5 GHz-only hotspot),
+  hotspot visibility, and compatible security mode. The sketch logs a
+  disconnect reason and periodic Wi-Fi status instead of forcing a second
+  reconnect while the first attempt is still running. `MOTION` and `CLEAR`
+  appearing in Serial Monitor only prove the PIR is working; they do not prove
+  Wi-Fi connection.
 - Connected but no `laptop discovered`: verify UDP 8767 is permitted through
   Windows firewall on the private network and client isolation is off.
 - Discovered but no ACK: verify TCP 8766, receiver running, matching token,
