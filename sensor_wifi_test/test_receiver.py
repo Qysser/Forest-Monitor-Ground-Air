@@ -1,6 +1,7 @@
 """Local-only tests for the standalone, non-flight S1 Wi-Fi receiver."""
 
 import json
+import socket
 import tempfile
 import threading
 import unittest
@@ -48,6 +49,29 @@ class ReceiverTests(unittest.TestCase):
                 server.server_close()
                 worker.join(timeout=3)
                 receiver.LOG, receiver.TOKEN = original_log, original_token
+
+    def test_discovery_only_replies_for_matching_token(self):
+        original_token = receiver.TOKEN
+        receiver.TOKEN = "unit-test-token-123456789012345"
+        server = receiver.Discovery(("127.0.0.1", 0))
+        worker = threading.Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as client:
+                client.settimeout(0.25)
+                target = ("127.0.0.1", server.server_address[1])
+                client.sendto(b"S1_DISCOVER abc01234 wrong-token", target)
+                with self.assertRaises(socket.timeout):
+                    client.recvfrom(200)
+                client.sendto(b"S1_DISCOVER abc01234 " + receiver.TOKEN.encode(), target)
+                reply, address = client.recvfrom(200)
+                self.assertEqual(address[0], "127.0.0.1")
+                self.assertEqual(reply, b"S1_RECEIVER abc01234 " + receiver.TOKEN.encode())
+        finally:
+            server.shutdown()
+            server.server_close()
+            worker.join(timeout=3)
+            receiver.TOKEN = original_token
 
 
 if __name__ == "__main__":
