@@ -63,7 +63,7 @@ These tests use mocked MAVLink connections; they do not fly an aircraft. Do not 
 
 ## Repository hygiene
 
-The repository is currently **private**. Earlier S1 coordinates were present while the repository was public, and changing visibility cannot retract any previous copies. Runtime logs, camera captures, phone token, and local configuration files are excluded by `.gitignore`.
+The repository is public with the owner's approval, including the S1 location retained in the code and history. Runtime logs, camera captures, phone token, and local configuration files are excluded by `.gitignore`.
 
 ## Next research steps
 
