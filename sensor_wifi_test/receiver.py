@@ -4,6 +4,8 @@ import hmac
 import json
 import os
 import re
+import socketserver
+import threading
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -23,6 +25,30 @@ class Receiver(ThreadingHTTPServer):
         super().__init__(address, Handler)
         self.lock = Lock()
         self.seen = set()
+
+
+class Discovery(socketserver.ThreadingUDPServer):
+    allow_reuse_address = True
+
+    def __init__(self, address):
+        super().__init__(address, DiscoveryHandler)
+
+
+class DiscoveryHandler(socketserver.BaseRequestHandler):
+    def handle(self):
+        data, reply_socket = self.request
+        if len(data) > 160:
+            return
+        try:
+            prefix, boot, supplied = data.decode("ascii").split(" ", 2)
+        except (UnicodeError, ValueError):
+            return
+        if prefix != "S1_DISCOVER" or not BOOT_ID.fullmatch(boot):
+            return
+        if not hmac.compare_digest(supplied, TOKEN):
+            return
+        response = f"S1_RECEIVER {boot} {TOKEN}".encode("ascii")
+        reply_socket.sendto(response, self.client_address)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -76,9 +102,15 @@ class Handler(BaseHTTPRequestHandler):
 def main():
     if len(TOKEN) < 24 or TOKEN == "YOUR_PRIVATE_TEST_TOKEN":
         raise SystemExit("Set S1_TEST_TOKEN to a private random value (24+ characters) first.")
-    with Receiver(("0.0.0.0", 8766)) as server:
-        print("S1 bench receiver listening on TCP 8766; no flight commands.", flush=True)
-        server.serve_forever()
+    with Receiver(("0.0.0.0", 8766)) as server, Discovery(("0.0.0.0", 8767)) as discovery:
+        worker = threading.Thread(target=discovery.serve_forever, daemon=True)
+        worker.start()
+        print("S1 receiver: TCP 8766 and discovery UDP 8767; no flight commands.", flush=True)
+        try:
+            server.serve_forever()
+        finally:
+            discovery.shutdown()
+            worker.join(timeout=3)
 
 
 if __name__ == "__main__":
