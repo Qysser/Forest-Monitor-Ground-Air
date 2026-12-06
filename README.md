@@ -4,6 +4,21 @@
 
 This repository preserves the **Forest_Monitor_Field_Trial** version of the ground station. The project connects an ESP32/PIR ground alert to an ArduPilot quadcopter mission. The owner reported successful physical field flights with this version. The application code has been copied without changing its mission logic.
 
+## Active development
+
+Development is tracked in the [phone locations, camera and wireless sensor branch](https://github.com/Qysser/Forest-Monitor-Ground-Air/tree/feature/mobile-sensors-smoke-review) and its [draft pull request](https://github.com/Qysser/Forest-Monitor-Ground-Air/pull/1). The field-trial code on `main` remains the reference for the two owner-reported successful outdoor missions.
+
+**Verified separately on the bench (6 December 2026):** An S1 ESP32/PIR node powered independently of the laptop connected to a 2.4 GHz phone hotspot and sent repeated `MOTION` and `CLEAR` events to the standalone Python receiver over Wi-Fi. The receiver acknowledged events and suppressed a duplicate. This standalone receiver only logs sensor events; it does not command the aircraft.
+
+**In development:** phone-based registration of sensor locations, optional camera capture near S1, video review, and smoke-model integration. These paths need their own physical validation before they can be described as a completed end-to-end wildfire detection system. See the draft pull request for implemented changes and limitations.
+
+### Current goals
+
+1. Register and independently verify each sensor location from a phone.
+2. Connect wireless sensor alerts to the desktop workflow without altering the proven flight-trial release.
+3. Validate airborne camera capture, media transfer and model assessment with real field data.
+4. Measure alert-to-inspection latency, completion and energy use in repeatable trials.
+
 ## Current implementation
 
 - Read `SENSOR=S1;EVENT=MOTION` and `SENSOR=S1;EVENT=CLEAR` from the ESP32 over serial (`COM9`, 115200 baud).
