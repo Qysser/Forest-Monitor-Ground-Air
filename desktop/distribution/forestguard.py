@@ -1,9 +1,10 @@
 """Forest Guard desktop: environmental observations and local AI, one UI."""
-import subprocess, sys
+import subprocess, sys, csv
 import argparse, base64, hmac, html, io, ipaddress, json, math, os, re, secrets, socket, socketserver, sqlite3, threading, time, uuid, webbrowser
 from urllib.request import build_opener, ProxyHandler, HTTPRedirectHandler
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
+from zoneinfo import ZoneInfo
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit, parse_qs
@@ -48,6 +49,7 @@ class State:
         self.lock=threading.RLock(); self.pool=ThreadPoolExecutor(max_workers=2); self.model_lock=threading.Lock(); self.stop=threading.Event(); self.services=[]; self.wireless=None; self.phone=None; self.serial_worker=None; self.serial_stop=threading.Event(); self.phone_url=''; self.monitor=False; self.last_sensor={}; self.weather_status={}; self.pending=set(); self.model_status='Not loaded'; self.camera_status='Not tested'; self.camera_last_at=0; self.jobs={}
         self.sensor_peer=None; self.aircraft_worker=None; self.aircraft_stop=threading.Event(); self.aircraft_data={}; self.aircraft_error=''; self.telemetry_install='idle'
         self.settings={'diameter':500,'interval':900,'camera':'','auto_analyse':True,'source_modes':{'manual':'visual','camera':'integrated','sensor':'integrated'},'source_auto':{'manual':True,'camera':True,'sensor':True},'weather_enabled':True,'periodic_enabled':True,'fire_history_enabled':False,'notifications_enabled':True,'simulation_enabled':False,'sensor_ip':'','aircraft_port':'COM11','aircraft_baud':115200,'visual_policy':'consensus'}
+        self.environmental_status={'status':'WAITING','detail':'Awaiting environmental analysis','at':now()};self.environmental_thread=None
         self.config=self.folder/'settings.json'
         if self.config.exists(): self.settings.update(json.loads(self.config.read_text(encoding='utf-8')))
         with self.connect() as db:
@@ -57,10 +59,89 @@ class State:
             CREATE TABLE IF NOT EXISTS wireless_events(boot TEXT,seq INTEGER,event_id TEXT,PRIMARY KEY(boot,seq));
             CREATE TABLE IF NOT EXISTS visual_results(id TEXT PRIMARY KEY,stamp TEXT,sensor TEXT,file TEXT,label TEXT,score REAL,heads TEXT,seconds REAL);
             CREATE TABLE IF NOT EXISTS energy_readings(id TEXT PRIMARY KEY,stamp TEXT,capacity REAL,used REAL,seconds REAL);
+            CREATE TABLE IF NOT EXISTS environmental_runs(processed_at TEXT PRIMARY KEY,observation_date TEXT NOT NULL,status TEXT NOT NULL,result TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS environmental_assessments(id TEXT PRIMARY KEY,result TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS visual_policies(id TEXT PRIMARY KEY,policy TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS observation_context(id TEXT PRIMARY KEY,source TEXT NOT NULL,mode TEXT NOT NULL,sensor TEXT,latitude REAL,longitude REAL,capture_utc TEXT,zone TEXT,weather_status TEXT NOT NULL,fire_status TEXT NOT NULL,archive_path TEXT,operation_id TEXT);
             CREATE TABLE IF NOT EXISTS operation_records(id TEXT PRIMARY KEY,kind TEXT NOT NULL,name TEXT NOT NULL,started_utc TEXT NOT NULL,ended_utc TEXT,status TEXT NOT NULL,metadata TEXT NOT NULL,duration_seconds REAL,estimated_seconds REAL);
             ''')
+    def environmental_root(self):
+        return Path.home()/'Desktop'/'FOREST_GUARD'
+    def environmental_import(self):
+        folder=self.environmental_root()/'02_Environmental_AI'
+        r=json.loads((folder/'environmental_latest.json').read_text(encoding='utf-8-sig'))
+        if r.get('model')!='Isolation Forest V1' or r.get('location')!='Timisoara':raise ValueError('Unexpected environmental model or location')
+        day=datetime.strptime(r['observation_date'],'%Y-%m-%d').date(); processed=datetime.fromisoformat(r['processed_at'])
+        if processed.tzinfo is None or day>processed.date():raise ValueError('Invalid environmental timestamps')
+        if r.get('status') not in ('NORMAL','UNUSUAL') or not all(math.isfinite(float(r[k])) for k in ('score','threshold')):raise ValueError('Invalid environmental result')
+        if not isinstance(r.get('features'),dict) or not all(math.isfinite(float(v)) for v in r['features'].values()):raise ValueError('Invalid environmental features')
+        r['fire_risk']=None
+        with self.connect() as db:
+            inserted=db.execute('INSERT OR IGNORE INTO environmental_runs VALUES(?,?,?,?)',(r['processed_at'],r['observation_date'],r['status'],json.dumps(r,allow_nan=False))).rowcount
+        if inserted:self.event('environmental_analysis','',r['observation_date']+' · '+r['status'])
+        return r
+    def environmental_snapshot(self):
+        history=self.rows('SELECT result FROM environmental_runs ORDER BY processed_at DESC LIMIT 30')
+        history=[json.loads(r['result']) for r in history]
+        return {'latest':history[0] if history else None,'history':history,'total':self.rows('SELECT COUNT(*) AS n FROM environmental_runs')[0]['n'],'worker':self.environmental_status.copy()}
+    def environmental_refresh(self):
+        with self.lock:
+            if self.environmental_status['status']=='RUNNING':return {'status':'RUNNING'}
+            self.environmental_status={'status':'RUNNING','detail':'Downloading source data and evaluating saved model','at':now()}
+        def worker():
+            proc=None
+            try:
+                root=self.environmental_root(); folder=root/'02_Environmental_AI'; script=folder/'environmental_live.py'
+                python=root/'.venv_environmental'/'Scripts'/'python.exe'
+                if not python.is_file():python=root/'.venv_environmental'/'bin'/'python'
+                if not python.is_file() or not script.is_file():raise RuntimeError('Environmental model environment or script not found in Desktop/FOREST_GUARD')
+                log=self.folder/'environmental_refresh.log'
+                with log.open('ab') as stream:
+                    stream.write(('\n'+now()+' Environmental refresh\n').encode());stream.flush()
+                    proc=subprocess.Popen([str(python),str(script)],cwd=str(folder),stdout=stream,stderr=subprocess.STDOUT,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
+                    started=time.monotonic()
+                    while proc.poll() is None:
+                        if self.stop.wait(.5) or time.monotonic()-started>300:
+                            proc.kill();proc.wait();raise RuntimeError('Environmental refresh interrupted or timed out')
+                    if proc.returncode:raise RuntimeError('Refresh failed; see data/environmental_refresh.log')
+                result=self.environmental_import()
+                self.environmental_status={'status':'READY','detail':'Latest available daily observation: '+result['observation_date'],'at':now()}
+            except Exception as e:
+                self.environmental_status={'status':'ERROR','detail':str(e),'at':now()}
+                if not self.stop.is_set():self.event('environmental_error','',str(e))
+            finally:
+                if proc is not None and proc.poll() is None:proc.kill();proc.wait()
+        self.environmental_thread=threading.Thread(target=worker,daemon=True);self.environmental_thread.start()
+        return {'status':'RUNNING'}
+    def environmental_periodic(self):
+        try:
+            r=self.environmental_import();self.environmental_status={'status':'READY','detail':'Imported '+r['observation_date'],'at':now()}
+        except Exception as e:self.environmental_status={'status':'WAITING','detail':str(e),'at':now()}
+        while not self.stop.is_set():
+            latest=self.environmental_snapshot()['latest']; due=True
+            if latest:
+                due=(datetime.now(timezone.utc)-datetime.fromisoformat(latest['processed_at'])).total_seconds()>=86400
+            if due:self.environmental_refresh()
+            if self.stop.wait(3600):break
+    def environmental_context(self,c,label):
+        result={'visual_label':label,'environmental_status':'NOT_LINKED','reason':'Visual-only or no capture location/time','context':None,'fire_risk':None}
+        if c.get('mode') not in ('integrated','geographic') or not c.get('capture_utc') or c.get('latitude') is None or c.get('longitude') is None:return result
+        if c.get('weather_status')=='DISABLED':result['reason']='Environmental context disabled';return result
+        if distance((float(c['latitude']),float(c['longitude'])),(45.771,21.258))>20000:
+            result['reason']='Outside provisional 20 km Timisoara station study region';return result
+        try:tz=ZoneInfo('Europe/Bucharest')
+        except Exception:
+            tzfile=self.environmental_root()/'.venv_environmental'/'Lib'/'site-packages'/'tzdata'/'zoneinfo'/'Europe'/'Bucharest'
+            with tzfile.open('rb') as f:tz=ZoneInfo.from_file(f,key='Europe/Bucharest')
+        captured=datetime.fromisoformat(c['capture_utc']).astimezone(tz).date()
+        rows=self.rows('SELECT result FROM environmental_runs WHERE observation_date<=? ORDER BY observation_date DESC,processed_at DESC LIMIT 1',(str(captured),))
+        if rows:
+            r=json.loads(rows[0]['result']);lag=(captured-datetime.strptime(r['observation_date'],'%Y-%m-%d').date()).days
+            if lag<=14:
+                result.update(environmental_status=r['status'],reason='Regional daily background, not fire probability or image-time measurement',context={'observation_date':r['observation_date'],'lag_days':lag,'score':r['score'],'threshold':r['threshold'],'model':r['model'],'processed_at':r['processed_at']})
+                return result
+        result['reason']='No suitable regional daily analysis available within 14 days before capture'
+        return result
     def connect(self):
         db=sqlite3.connect(self.db,timeout=20); db.row_factory=sqlite3.Row; return db
     def rows(self,sql,args=()):
@@ -165,7 +246,10 @@ class State:
                 with self.model_lock:
                     label,score,heads=visual_predict(p,policy); self.model_status='Loaded'
                 sec=time.monotonic()-self.jobs[iid]['start']; row={'id':iid,'stamp':now(),'sensor':c['sensor'],'file':name,'label':label,'score':score,'heads':heads,'seconds':sec,'context':c,'policy':policy}
+                try:row['environmental_assessment']=self.environmental_context(c,label)
+                except Exception as e:row['environmental_assessment']={'visual_label':label,'environmental_status':'NOT_LINKED','reason':str(e),'context':None,'fire_risk':None}
                 with self.connect() as db:
+                    db.execute('INSERT INTO environmental_assessments VALUES(?,?)',(iid,json.dumps(row['environmental_assessment'],allow_nan=False)))
                     db.execute('INSERT INTO visual_results VALUES(?,?,?,?,?,?,?,?)',(iid,row['stamp'],c['sensor'],name,label,score,json.dumps(heads),sec))
                     db.execute('INSERT INTO visual_policies VALUES(?,?)',(iid,policy))
                 with self.lock:self.jobs[iid]={'status':'complete',**row}
@@ -236,12 +320,13 @@ class State:
         results=self.rows('SELECT * FROM visual_results ORDER BY stamp DESC LIMIT 30')
         for r in results:
             pol=self.rows('SELECT policy FROM visual_policies WHERE id=?',(r['id'],));r['policy']=pol[0]['policy'] if pol else 'e04'
+            env=self.rows('SELECT result FROM environmental_assessments WHERE id=?',(r['id'],));r['environmental_assessment']=json.loads(env[0]['result']) if env else None
             r['heads']=json.loads(r['heads']); ctx=self.rows('SELECT * FROM observation_context WHERE id=?',(r['id'],));r['context']=ctx[0] if ctx else {'mode':'legacy','source':'unknown','weather_status':'UNVERIFIED_LEGACY_ASSOCIATION'}
             linked=self.rows('''SELECT w.* FROM event_weather_context e JOIN weather_observations w ON w.sensor_id=e.sensor_id AND w.latitude=e.latitude AND w.longitude=e.longitude AND w.observed_utc=e.observed_utc AND w.source=e.source WHERE e.event_id=? AND e.status IN ('STORED','UNCHANGED') ORDER BY e.completed_utc DESC LIMIT 1''',(r['id'],))
             if linked:r['context']['weather']={k:v for k,v in linked[0].items() if k!='raw_json'}
         operations=self.rows('SELECT * FROM operation_records ORDER BY started_utc DESC LIMIT 100')
         for op in operations:op['metadata']=json.loads(op['metadata'])
-        return {'connections':self.connections(),'sensors':sensors,'zones':self.rows('SELECT * FROM zones'),'weather':latest,'weather_status':self.weather_status.copy(),'events':self.rows('SELECT * FROM app_events ORDER BY stamp DESC LIMIT 100'),'visuals':results,'energy':self.rows('SELECT * FROM energy_readings ORDER BY stamp DESC LIMIT 100'),'operations':operations,'lan_addresses':self.lan_addresses(),'observations':self.rows('SELECT * FROM observation_context ORDER BY rowid DESC LIMIT 100'),'settings':self.settings.copy(),'monitor':self.monitor,'wireless':self.wireless is not None,'serial':bool(self.serial_worker and self.serial_worker.is_alive()),'phone_url':self.phone_url,'model':self.model_status,'camera':('Last frame stale' if self.camera_status=='Live frame received' and time.monotonic()-self.camera_last_at>10 else self.camera_status),'average_seconds':sum(r['seconds'] for r in results)/len(results) if results else None}
+        return {'environmental':self.environmental_snapshot(),'connections':self.connections(),'sensors':sensors,'zones':self.rows('SELECT * FROM zones'),'weather':latest,'weather_status':self.weather_status.copy(),'events':self.rows('SELECT * FROM app_events ORDER BY stamp DESC LIMIT 100'),'visuals':results,'energy':self.rows('SELECT * FROM energy_readings ORDER BY stamp DESC LIMIT 100'),'operations':operations,'lan_addresses':self.lan_addresses(),'observations':self.rows('SELECT * FROM observation_context ORDER BY rowid DESC LIMIT 100'),'settings':self.settings.copy(),'monitor':self.monitor,'wireless':self.wireless is not None,'serial':bool(self.serial_worker and self.serial_worker.is_alive()),'phone_url':self.phone_url,'model':self.model_status,'camera':('Last frame stale' if self.camera_status=='Live frame received' and time.monotonic()-self.camera_last_at>10 else self.camera_status),'average_seconds':sum(r['seconds'] for r in results)/len(results) if results else None}
     def save_settings(self,d):
         v=int(d.get('diameter',self.settings['diameter'])); interval=int(d.get('interval',self.settings['interval']))
         if not 100<=v<=10000 or interval<60:raise ValueError('Invalid zone or refresh interval')
@@ -421,6 +506,7 @@ class State:
     def shutdown(self):
         self.stop.set();self.serial_stop.set();self.stop_aircraft()
         for srv in self.services:srv.shutdown();srv.server_close()
+        if self.environmental_thread:self.environmental_thread.join(timeout=3)
         self.pool.shutdown(wait=True,cancel_futures=True)
 
 def serve(app,port=0):
@@ -451,6 +537,7 @@ def serve(app,port=0):
                     app.monitor=bool(d['enabled']);app.event('monitoring_'+('started' if app.monitor else 'stopped'))
                     if app.monitor:
                         for s in app.registry.all():app.weather(s,'activation')
+                elif p=='/api/environmental/refresh':r=app.environmental_refresh()
                 elif p=='/api/weather':app.weather(sid,'on_demand',force=True)
                 elif p=='/api/energy':app.energy(d)
                 elif p=='/api/analyse':r=app.analyse(base64.b64decode(d['blob'],validate=True),Path(d['name']).name,sid,bool(d.get('analyse',True)),d)
@@ -477,6 +564,7 @@ def serve(app,port=0):
 
 def main():
     p=argparse.ArgumentParser();p.add_argument('--browser',action='store_true');p.add_argument('--data',type=Path,default=DATA);args=p.parse_args();app=State(args.data);srv=serve(app);url=f'http://127.0.0.1:{srv.server_port}/';threading.Thread(target=app.periodic,daemon=True).start()
+    threading.Thread(target=app.environmental_periodic,daemon=True).start()
     app.monitor=True
     for sensor in app.registry.all():app.weather(sensor,'activation')
     try:
