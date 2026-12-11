@@ -17,12 +17,37 @@ def distance(a,b):
     p,q=map(math.radians,(a[0],b[0])); d=math.radians(b[1]-a[1]); h=math.sin((q-p)/2)**2+math.cos(p)*math.cos(q)*math.sin(d/2)**2
     return 6371000*2*math.asin(min(1,math.sqrt(h)))
 
+def consensus_decision(heads):
+    values=[float(heads[k]) for k in ('D','Joint')]
+    if not all(math.isfinite(v) and 0<=v<=1 for v in values):raise ValueError('Invalid model scores')
+    votes=[v>=0.5 for v in values]
+    return ('smoke' if all(votes) else 'no_smoke' if not any(votes) else 'uncertain'),sum(values)/2,dict(zip(('D','Joint'),values))
+
+def visual_predict(path,policy):
+    if policy=='e04':
+        from smoke_app import predict_image
+        return predict_image(path)
+    if policy!='consensus':raise ValueError('Unknown visual decision policy')
+    import torch
+    from PIL import Image
+    from smoke_app import load_model
+    saved,groups,heads=load_model();vectors={};individual={}
+    with torch.inference_mode(),Image.open(path) as source:
+        image=source.convert('RGB')
+        for name in ('D','Joint'):
+            head,classes,gid=heads[name]
+            if gid not in vectors:
+                model,prepare=groups[gid]
+                vectors[gid]=model.avgpool(model.features(prepare(image).unsqueeze(0))).flatten(1)
+            individual[name]=float(head(vectors[gid]).softmax(1)[0,classes.index('smoke')])
+    return consensus_decision(individual)
+
 class State:
     def __init__(self, folder=DATA, fetch=refresh_for_event):
         self.folder=Path(folder); self.folder.mkdir(parents=True,exist_ok=True); self.db=self.folder/'environment.sqlite3'; self.registry=SensorRegistry(self.folder/'sensors.json'); self.fetch=fetch
         self.lock=threading.RLock(); self.pool=ThreadPoolExecutor(max_workers=2); self.model_lock=threading.Lock(); self.stop=threading.Event(); self.services=[]; self.wireless=None; self.phone=None; self.serial_worker=None; self.serial_stop=threading.Event(); self.phone_url=''; self.monitor=False; self.last_sensor={}; self.weather_status={}; self.pending=set(); self.model_status='Not loaded'; self.camera_status='Not tested'; self.camera_last_at=0; self.jobs={}
         self.sensor_peer=None; self.aircraft_worker=None; self.aircraft_stop=threading.Event(); self.aircraft_data={}; self.aircraft_error=''; self.telemetry_install='idle'
-        self.settings={'diameter':500,'interval':900,'camera':'','auto_analyse':True,'source_modes':{'manual':'visual','camera':'integrated','sensor':'integrated'},'source_auto':{'manual':True,'camera':True,'sensor':True},'weather_enabled':True,'periodic_enabled':True,'fire_history_enabled':False,'notifications_enabled':True,'simulation_enabled':False,'sensor_ip':'','aircraft_port':'COM11','aircraft_baud':115200}
+        self.settings={'diameter':500,'interval':900,'camera':'','auto_analyse':True,'source_modes':{'manual':'visual','camera':'integrated','sensor':'integrated'},'source_auto':{'manual':True,'camera':True,'sensor':True},'weather_enabled':True,'periodic_enabled':True,'fire_history_enabled':False,'notifications_enabled':True,'simulation_enabled':False,'sensor_ip':'','aircraft_port':'COM11','aircraft_baud':115200,'visual_policy':'consensus'}
         self.config=self.folder/'settings.json'
         if self.config.exists(): self.settings.update(json.loads(self.config.read_text(encoding='utf-8')))
         with self.connect() as db:
@@ -32,6 +57,7 @@ class State:
             CREATE TABLE IF NOT EXISTS wireless_events(boot TEXT,seq INTEGER,event_id TEXT,PRIMARY KEY(boot,seq));
             CREATE TABLE IF NOT EXISTS visual_results(id TEXT PRIMARY KEY,stamp TEXT,sensor TEXT,file TEXT,label TEXT,score REAL,heads TEXT,seconds REAL);
             CREATE TABLE IF NOT EXISTS energy_readings(id TEXT PRIMARY KEY,stamp TEXT,capacity REAL,used REAL,seconds REAL);
+            CREATE TABLE IF NOT EXISTS visual_policies(id TEXT PRIMARY KEY,policy TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS observation_context(id TEXT PRIMARY KEY,source TEXT NOT NULL,mode TEXT NOT NULL,sensor TEXT,latitude REAL,longitude REAL,capture_utc TEXT,zone TEXT,weather_status TEXT NOT NULL,fire_status TEXT NOT NULL,archive_path TEXT,operation_id TEXT);
             CREATE TABLE IF NOT EXISTS operation_records(id TEXT PRIMARY KEY,kind TEXT NOT NULL,name TEXT NOT NULL,started_utc TEXT NOT NULL,ended_utc TEXT,status TEXT NOT NULL,metadata TEXT NOT NULL,duration_seconds REAL,estimated_seconds REAL);
             ''')
@@ -131,16 +157,19 @@ class State:
                 with self.connect() as db:db.execute('UPDATE observation_context SET weather_status=? WHERE id=?',(status,iid))
             self.pool.submit(context_work)
         if not auto:return {'id':iid,'status':'archived','context':c}
-        with self.lock:self.jobs[iid]={'status':'running','start':time.monotonic()}
+        with self.lock:
+            policy=self.settings['visual_policy']
+            self.jobs[iid]={'status':'running','start':time.monotonic()}
         def work():
             try:
                 with self.model_lock:
-                    from smoke_app import predict_image
-                    label,score,heads=predict_image(p); self.model_status='Loaded'
-                sec=time.monotonic()-self.jobs[iid]['start']; row={'id':iid,'stamp':now(),'sensor':c['sensor'],'file':name,'label':label,'score':score,'heads':heads,'seconds':sec,'context':c}
-                with self.connect() as db:db.execute('INSERT INTO visual_results VALUES(?,?,?,?,?,?,?,?)',(iid,row['stamp'],c['sensor'],name,label,score,json.dumps(heads),sec))
+                    label,score,heads=visual_predict(p,policy); self.model_status='Loaded'
+                sec=time.monotonic()-self.jobs[iid]['start']; row={'id':iid,'stamp':now(),'sensor':c['sensor'],'file':name,'label':label,'score':score,'heads':heads,'seconds':sec,'context':c,'policy':policy}
+                with self.connect() as db:
+                    db.execute('INSERT INTO visual_results VALUES(?,?,?,?,?,?,?,?)',(iid,row['stamp'],c['sensor'],name,label,score,json.dumps(heads),sec))
+                    db.execute('INSERT INTO visual_policies VALUES(?,?)',(iid,policy))
                 with self.lock:self.jobs[iid]={'status':'complete',**row}
-                self.event('visual_'+label,c['sensor'],f'E04 score {score:.2%}')
+                self.event('visual_'+label,c['sensor'],f'{policy} score {score:.2%}')
             except Exception as e:
                 with self.lock:self.jobs[iid]={'status':'error','error':str(e)}
                 self.event('analysis_error',c['sensor'],str(e))
@@ -206,6 +235,7 @@ class State:
             latest.setdefault(r['sensor_id'],{k:v for k,v in r.items() if k!='raw_json'})
         results=self.rows('SELECT * FROM visual_results ORDER BY stamp DESC LIMIT 30')
         for r in results:
+            pol=self.rows('SELECT policy FROM visual_policies WHERE id=?',(r['id'],));r['policy']=pol[0]['policy'] if pol else 'e04'
             r['heads']=json.loads(r['heads']); ctx=self.rows('SELECT * FROM observation_context WHERE id=?',(r['id'],));r['context']=ctx[0] if ctx else {'mode':'legacy','source':'unknown','weather_status':'UNVERIFIED_LEGACY_ASSOCIATION'}
             linked=self.rows('''SELECT w.* FROM event_weather_context e JOIN weather_observations w ON w.sensor_id=e.sensor_id AND w.latitude=e.latitude AND w.longitude=e.longitude AND w.observed_utc=e.observed_utc AND w.source=e.source WHERE e.event_id=? AND e.status IN ('STORED','UNCHANGED') ORDER BY e.completed_utc DESC LIMIT 1''',(r['id'],))
             if linked:r['context']['weather']={k:v for k,v in linked[0].items() if k!='raw_json'}
@@ -215,10 +245,12 @@ class State:
     def save_settings(self,d):
         v=int(d.get('diameter',self.settings['diameter'])); interval=int(d.get('interval',self.settings['interval']))
         if not 100<=v<=10000 or interval<60:raise ValueError('Invalid zone or refresh interval')
+        if d.get('visual_policy',self.settings['visual_policy']) not in ('consensus','e04'):raise ValueError('Invalid visual policy')
         for m in d.get('source_modes',{}).values():
             if m not in ('visual','geographic','integrated'):raise ValueError('Invalid source mode')
         with self.lock:
             self.settings.update(diameter=v,interval=interval)
+            if 'visual_policy' in d:self.settings['visual_policy']=d['visual_policy']
             for k in ('auto_analyse','weather_enabled','periodic_enabled','fire_history_enabled','notifications_enabled','simulation_enabled'):
                 if k in d:self.settings[k]=bool(d[k])
             for source in ('manual','camera','sensor'):
