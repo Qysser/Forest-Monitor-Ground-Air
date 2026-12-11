@@ -4,6 +4,18 @@
 
 This repository preserves the **Forest_Monitor_Field_Trial** version of the ground station. The project connects an ESP32/PIR ground alert to an ArduPilot quadcopter mission. The owner reported successful physical field flights with this version. The application code has been copied without changing its mission logic.
 
+## Related research — Forest Guard visual AI
+
+The visual smoke-classification component is documented in the companion public repository **[UAV Forest Smoke Classification](https://github.com/Qysser/UAV-Forest-Smoke-Classification)**. It investigates transfer learning, class weighting and ensemble learning using MobileNetV3-Small. The selected three-classifier weighted-probability ensemble achieved 87.43% accuracy on a pooled exploratory evaluation; overlapping test entries prevent independent validation. It is not integrated into the preserved ground-station field-trial release.
+
+| Explore | Documentation |
+|---|---|
+| Research questions and project map | [Visual AI overview](https://github.com/Qysser/UAV-Forest-Smoke-Classification#1-research-questions) |
+| Scientific model names and training lineage | [Model catalogue](https://github.com/Qysser/UAV-Forest-Smoke-Classification/blob/main/research/model-catalogue.md) |
+| Experimental results and evidence | [Unified evaluation](https://github.com/Qysser/UAV-Forest-Smoke-Classification/tree/main/research/evidence/2026-12-11) |
+| Component relationships | [Architecture diagrams](https://github.com/Qysser/UAV-Forest-Smoke-Classification/blob/main/docs/architecture.md) |
+| Weather context | [Read-only weather prototype](https://github.com/Qysser/UAV-Forest-Smoke-Classification/tree/main/app/context) |
+
 ## Active development
 
 Development is tracked in the [phone locations, camera and wireless sensor branch](https://github.com/Qysser/Forest-Monitor-Ground-Air/tree/feature/mobile-sensors-smoke-review) and its [draft pull request](https://github.com/Qysser/Forest-Monitor-Ground-Air/pull/1). The field-trial code on `main` remains the reference for the two owner-reported successful outdoor missions.
