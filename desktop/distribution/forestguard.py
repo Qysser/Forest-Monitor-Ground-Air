@@ -1,4 +1,5 @@
 """Forest Guard desktop: environmental observations and local AI, one UI."""
+import subprocess, sys
 import argparse, base64, hmac, html, io, ipaddress, json, math, os, re, secrets, socket, socketserver, sqlite3, threading, time, uuid, webbrowser
 from urllib.request import build_opener, ProxyHandler, HTTPRedirectHandler
 from concurrent.futures import ThreadPoolExecutor
@@ -20,7 +21,8 @@ class State:
     def __init__(self, folder=DATA, fetch=refresh_for_event):
         self.folder=Path(folder); self.folder.mkdir(parents=True,exist_ok=True); self.db=self.folder/'environment.sqlite3'; self.registry=SensorRegistry(self.folder/'sensors.json'); self.fetch=fetch
         self.lock=threading.RLock(); self.pool=ThreadPoolExecutor(max_workers=2); self.model_lock=threading.Lock(); self.stop=threading.Event(); self.services=[]; self.wireless=None; self.phone=None; self.serial_worker=None; self.serial_stop=threading.Event(); self.phone_url=''; self.monitor=False; self.last_sensor={}; self.weather_status={}; self.pending=set(); self.model_status='Not loaded'; self.camera_status='Not tested'; self.camera_last_at=0; self.jobs={}
-        self.settings={'diameter':500,'interval':900,'camera':'','auto_analyse':True,'source_modes':{'manual':'visual','camera':'integrated','sensor':'integrated'},'source_auto':{'manual':True,'camera':True,'sensor':True},'weather_enabled':True,'periodic_enabled':True,'fire_history_enabled':False,'notifications_enabled':True,'simulation_enabled':False}
+        self.sensor_peer=None; self.aircraft_worker=None; self.aircraft_stop=threading.Event(); self.aircraft_data={}; self.aircraft_error=''; self.telemetry_install='idle'
+        self.settings={'diameter':500,'interval':900,'camera':'','auto_analyse':True,'source_modes':{'manual':'visual','camera':'integrated','sensor':'integrated'},'source_auto':{'manual':True,'camera':True,'sensor':True},'weather_enabled':True,'periodic_enabled':True,'fire_history_enabled':False,'notifications_enabled':True,'simulation_enabled':False,'sensor_ip':'','aircraft_port':'COM11','aircraft_baud':115200}
         self.config=self.folder/'settings.json'
         if self.config.exists(): self.settings.update(json.loads(self.config.read_text(encoding='utf-8')))
         with self.connect() as db:
@@ -209,7 +211,7 @@ class State:
             if linked:r['context']['weather']={k:v for k,v in linked[0].items() if k!='raw_json'}
         operations=self.rows('SELECT * FROM operation_records ORDER BY started_utc DESC LIMIT 100')
         for op in operations:op['metadata']=json.loads(op['metadata'])
-        return {'sensors':sensors,'zones':self.rows('SELECT * FROM zones'),'weather':latest,'weather_status':self.weather_status.copy(),'events':self.rows('SELECT * FROM app_events ORDER BY stamp DESC LIMIT 100'),'visuals':results,'energy':self.rows('SELECT * FROM energy_readings ORDER BY stamp DESC LIMIT 100'),'operations':operations,'lan_addresses':self.lan_addresses(),'observations':self.rows('SELECT * FROM observation_context ORDER BY rowid DESC LIMIT 100'),'settings':self.settings.copy(),'monitor':self.monitor,'wireless':self.wireless is not None,'serial':bool(self.serial_worker and self.serial_worker.is_alive()),'phone_url':self.phone_url,'model':self.model_status,'camera':('Last frame stale' if self.camera_status=='Live frame received' and time.monotonic()-self.camera_last_at>10 else self.camera_status),'average_seconds':sum(r['seconds'] for r in results)/len(results) if results else None}
+        return {'connections':self.connections(),'sensors':sensors,'zones':self.rows('SELECT * FROM zones'),'weather':latest,'weather_status':self.weather_status.copy(),'events':self.rows('SELECT * FROM app_events ORDER BY stamp DESC LIMIT 100'),'visuals':results,'energy':self.rows('SELECT * FROM energy_readings ORDER BY stamp DESC LIMIT 100'),'operations':operations,'lan_addresses':self.lan_addresses(),'observations':self.rows('SELECT * FROM observation_context ORDER BY rowid DESC LIMIT 100'),'settings':self.settings.copy(),'monitor':self.monitor,'wireless':self.wireless is not None,'serial':bool(self.serial_worker and self.serial_worker.is_alive()),'phone_url':self.phone_url,'model':self.model_status,'camera':('Last frame stale' if self.camera_status=='Live frame received' and time.monotonic()-self.camera_last_at>10 else self.camera_status),'average_seconds':sum(r['seconds'] for r in results)/len(results) if results else None}
     def save_settings(self,d):
         v=int(d.get('diameter',self.settings['diameter'])); interval=int(d.get('interval',self.settings['interval']))
         if not 100<=v<=10000 or interval<60:raise ValueError('Invalid zone or refresh interval')
@@ -227,6 +229,90 @@ class State:
                 if source in d.get('source_auto',{}):self.settings['source_auto'][source]=bool(d['source_auto'][source])
             if 'camera' in d:self.settings['camera']=str(d['camera'])[:300]
             self.config.write_text(json.dumps(self.settings,indent=2),encoding='utf-8')
+    def connections(self):
+        with self.lock:
+            data=dict(self.aircraft_data); peer=dict(self.sensor_peer) if self.sensor_peer else None
+            running=bool(self.aircraft_worker and self.aircraft_worker.is_alive())
+            install=self.telemetry_install; error=self.aircraft_error
+        heartbeat=data.get('heartbeat_utc'); age=None
+        if heartbeat:age=(datetime.now(timezone.utc)-datetime.fromisoformat(heartbeat)).total_seconds()
+        status=('Live telemetry' if running and age is not None and age<5 else 'Stale / no heartbeat' if running else 'Disconnected')
+        return {'sensor_expected_ip':self.settings['sensor_ip'],'sensor_peer':peer,'aircraft':{'status':status,'running':running,'last':data,'error':error,'install':install}}
+    def device_settings(self,d):
+        ip=str(d.get('sensor_ip',self.settings['sensor_ip'])).strip()
+        if ip:
+            a=ipaddress.ip_address(ip)
+            if a.version!=4 or not any(a in ipaddress.ip_network(n) for n in ('10.0.0.0/8','172.16.0.0/12','192.168.0.0/16')):raise ValueError('Enter a private LAN IPv4 address for the sensor')
+        port=str(d.get('aircraft_port',self.settings['aircraft_port'])).strip().upper()
+        baud=int(d.get('aircraft_baud',self.settings['aircraft_baud']))
+        if not re.fullmatch(r'COM[1-9][0-9]{0,3}',port) or baud not in (57600,115200):raise ValueError('Select a valid Windows COM port and baud rate')
+        camera=str(d.get('camera',self.settings['camera'])).strip()
+        if camera:
+            from camera_capture import camera_urls
+            if '://' not in camera:camera='http://'+camera
+            addr,_=camera_urls(camera);a=ipaddress.ip_address(urlsplit(addr).hostname)
+            if a.version!=4 or not any(a in ipaddress.ip_network(n) for n in ('10.0.0.0/8','172.16.0.0/12','192.168.0.0/16')):raise ValueError('Enter a private LAN camera IPv4 address')
+        with self.lock:
+            self.settings.update(sensor_ip=ip,aircraft_port=port,aircraft_baud=baud,camera=camera)
+            self.save_settings({})
+    def serial_ports(self):
+        from serial.tools import list_ports
+        return [{'port':p.device,'description':p.description} for p in list_ports.comports()]
+    def install_telemetry(self):
+        with self.lock:
+            if self.telemetry_install=='installing':return
+            self.telemetry_install='installing'
+        def work():
+            try:
+                with (self.folder/'telemetry-install.log').open('a',encoding='utf-8') as log:
+                    subprocess.run([sys.executable,'-m','pip','install','pymavlink>=2.4.50'],stdout=log,stderr=subprocess.STDOUT,check=True,timeout=300,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
+                import importlib
+                importlib.invalidate_caches()
+                from pymavlink.dialects.v20 import ardupilotmega
+                result='installed'
+            except Exception as exc:result='failed: '+str(exc)
+            with self.lock:self.telemetry_install=result
+        threading.Thread(target=work,daemon=True).start()
+    def start_aircraft(self,d):
+        if self.aircraft_worker and self.aircraft_worker.is_alive():raise ValueError('Disconnect aircraft before changing the port')
+        self.device_settings(d)
+        import serial
+        try:from pymavlink.dialects.v20 import ardupilotmega as mav
+        except ImportError as exc:raise ValueError('Telemetry library missing; use Install telemetry library') from exc
+        # Passive serial receive only. No outbound MAVLink messages or commands.
+        conn=serial.Serial(self.settings['aircraft_port'],self.settings['aircraft_baud'],timeout=.25)
+        self.aircraft_stop.clear()
+        with self.lock:self.aircraft_data={};self.aircraft_error=''
+        def work():
+            parser=mav.MAVLink(None);parser.robust_parsing=True;system=None
+            try:
+                with conn:
+                    while not self.stop.is_set() and not self.aircraft_stop.is_set():
+                        chunk=conn.read(4096)
+                        if not chunk:continue
+                        for msg in parser.parse_buffer(chunk) or []:
+                            kind=msg.get_type(); sid=msg.get_srcSystem();stamp=now()
+                            if kind=='HEARTBEAT' and msg.autopilot!=mav.MAV_AUTOPILOT_INVALID and msg.type!=mav.MAV_TYPE_GCS and sid>0:
+                                if system is None:system=sid
+                                if sid==system:
+                                    with self.lock:self.aircraft_data.update(system_id=sid,heartbeat_utc=stamp,armed=bool(msg.base_mode & mav.MAV_MODE_FLAG_SAFETY_ARMED))
+                            if sid!=system:continue
+                            if kind=='GPS_RAW_INT':
+                                with self.lock:self.aircraft_data.update(gps_fix=int(msg.fix_type),satellites=None if msg.satellites_visible==255 else int(msg.satellites_visible),gps_utc=stamp)
+                            elif kind=='SYS_STATUS':
+                                with self.lock:self.aircraft_data.update(voltage_v=msg.voltage_battery/1000 if 0<msg.voltage_battery<65535 else None,battery_pct=msg.battery_remaining if 0<=msg.battery_remaining<=100 else None,battery_utc=stamp)
+            except Exception as exc:
+                with self.lock:self.aircraft_error=str(exc)
+        self.aircraft_worker=threading.Thread(target=work,daemon=True);self.aircraft_worker.start()
+        self.event('aircraft_listener_started',detail='Passive serial telemetry')
+    def stop_aircraft(self):
+        self.aircraft_stop.set()
+        if self.aircraft_worker:self.aircraft_worker.join(timeout=2)
+    def stop_wifi(self):
+        if not self.wireless:return
+        for srv in self.wireless:
+            srv.shutdown();srv.server_close();self.services.remove(srv)
+        self.wireless=None
     def start_wifi(self,token):
         if self.wireless:return
         if len(token)<24 or token=='YOUR_PRIVATE_TEST_TOKEN':raise ValueError('Use the private token already configured in ESP32')
@@ -243,7 +329,9 @@ class State:
                 try:
                     size=int(self.headers.get('Content-Length','0')); assert 0<size<64
                     state={b'SENSOR=S1;EVENT=MOTION':'MOTION',b'SENSOR=S1;EVENT=CLEAR':'CLEAR'}[self.rfile.read(size)]
-                    app.sensor('S1',state,'Wi-Fi',boot.lower(),int(seq));return reply(200,'ACK')
+                    app.sensor('S1',state,'Wi-Fi',boot.lower(),int(seq));
+                    with app.lock:app.sensor_peer={'ip':self.client_address[0],'at':now(),'kind':'authenticated event'}
+                    return reply(200,'ACK')
                 except Exception:return reply(400,'BAD EVENT')
         class Discovery(socketserver.BaseRequestHandler):
             def handle(self):
@@ -251,7 +339,9 @@ class State:
                 try:
                     if len(data)>160:return
                     prefix,boot,supplied=data.decode('ascii').split(' ',2)
-                    if prefix=='S1_DISCOVER' and re.fullmatch('[0-9a-fA-F]{1,8}',boot) and hmac.compare_digest(supplied,token):sock.sendto(f'S1_RECEIVER {boot} {token}'.encode('ascii'),self.client_address)
+                    if prefix=='S1_DISCOVER' and re.fullmatch('[0-9a-fA-F]{1,8}',boot) and hmac.compare_digest(supplied,token):
+                        with app.lock:app.sensor_peer={'ip':self.client_address[0],'at':now(),'kind':'authenticated discovery'}
+                        sock.sendto(f'S1_RECEIVER {boot} {token}'.encode('ascii'),self.client_address)
                 except (ValueError,UnicodeError):pass
         http=ThreadingHTTPServer(('0.0.0.0',8766),Receiver)
         try:udp=socketserver.ThreadingUDPServer(('0.0.0.0',8767),Discovery)
@@ -297,7 +387,7 @@ class State:
             def do_POST(self):self.handle_page(True)
         self.phone=ThreadingHTTPServer((host,port),Phone);self.services.append(self.phone);threading.Thread(target=self.phone.serve_forever,daemon=True).start();self.phone_url=f'http://{host}:{port}/?token={token}';return self.phone_url
     def shutdown(self):
-        self.stop.set();self.serial_stop.set()
+        self.stop.set();self.serial_stop.set();self.stop_aircraft()
         for srv in self.services:srv.shutdown();srv.server_close()
         self.pool.shutdown(wait=True,cancel_futures=True)
 
@@ -314,6 +404,7 @@ def serve(app,port=0):
                 b=(ROOT/'index.html').read_text(encoding='utf-8').replace('__FG_TOKEN__',token).encode();self.send_response(200);self.send_header('Content-Type','text/html; charset=utf-8');self.send_header('Cache-Control','no-store');self.end_headers();self.wfile.write(b);return
             if not self.auth():return self.reply({'error':'Unauthorized'},403)
             if p=='/api/state':return self.reply(app.snapshot())
+            if p=='/api/ports':return self.reply(app.serial_ports())
             if p.startswith('/api/job/'):return self.reply(app.jobs.get(p.split('/')[-1],{'status':'unknown'}))
             return self.reply({'error':'Unknown route'},404)
         def do_POST(self):
@@ -337,6 +428,11 @@ def serve(app,port=0):
                     data,address=app.camera_frame(d['url']);
                     if app.settings['camera']!=address:app.save_settings({'camera':address})
                     r={'blob':base64.b64encode(data).decode('ascii'),'stamp':now(),'url':address}
+                elif p=='/api/devices':app.device_settings(d)
+                elif p=='/api/aircraft/connect':app.start_aircraft(d)
+                elif p=='/api/aircraft/disconnect':app.stop_aircraft()
+                elif p=='/api/aircraft/install':app.install_telemetry()
+                elif p=='/api/wifi/stop':app.stop_wifi()
                 elif p=='/api/wifi':app.start_wifi(d['token'])
                 elif p=='/api/serial':app.start_serial(d['port'])
                 elif p=='/api/phone':r={'url':app.start_phone(d['host'],int(d['port']))}
