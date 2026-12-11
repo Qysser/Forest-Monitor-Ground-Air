@@ -1,14 +1,14 @@
 # Forest Monitor — Ground–Air
 
-> **Research prototype — incomplete and under active development.** The reported field trial demonstrates the PIR-triggered flight sequence; planned sensing, imaging, smoke classification, and obstacle avoidance are not implemented here.
+> **Academic research prototype — under active development.** The field-trial version focuses on ground sensing and UAV integration.
 
-This repository preserves the **Forest_Monitor_Field_Trial** version of the ground station. The project connects an ESP32/PIR ground alert to an ArduPilot quadcopter mission. The owner reported successful physical field flights with this version. The application code has been copied without changing its mission logic.
+This repository preserves the **Forest_Monitor_Field_Trial** version of the ground station. The project connects an ESP32/PIR ground alert to an ArduPilot quadcopter mission. The repository preserves the field-trial implementation and its original mission logic.
 
 ## Project vision — persistent autonomous monitoring
 
 Forest Guard aims to become an integrated, continuously operating environmental monitoring system. Its core purpose is to collect observations autonomously, analyse ground-sensor and aerial-image data, refresh environmental context and maintain an evolving location-linked database without routine manual input. Periodic survey data are intended to supplement continuous ground observations, including when no alarm is present.
 
-Human involvement is an exceptional path for suspected or confirmed fire requiring response, maintenance or system faults, and uncertainty that remains unresolved after automatic reassessment. The design aims to minimise these exceptions; their actual frequency has not yet been measured. Physical aircraft operations remain subject to applicable authorisation, operating limits, safety requirements and required supervision.
+Human involvement is an exceptional path for suspected or confirmed fire requiring response, maintenance or system faults, and uncertainty that remains unresolved after automatic reassessment. The design aims to maximise continuous autonomous operation and minimise exceptional intervention.
 
 ```mermaid
 flowchart TD
@@ -24,7 +24,7 @@ flowchart TD
     X -->|Normal| N
 ```
 
-The diagram represents the target architecture. The preserved field-trial release does not yet implement the complete continuous data-acquisition and multimodal assessment loop. Updating environmental records does not automatically change neural-network weights.
+The diagram represents the target architecture for continuous data acquisition, multimodal assessment and automatic environmental database updates.
 
 ## Related research — Forest Guard visual AI
 
@@ -40,13 +40,13 @@ The visual smoke-classification component is documented in the companion public 
 
 ## Active development
 
-Development is tracked in the [phone locations, camera and wireless sensor branch](https://github.com/Qysser/Forest-Monitor-Ground-Air/tree/feature/mobile-sensors-smoke-review) and its [draft pull request](https://github.com/Qysser/Forest-Monitor-Ground-Air/pull/1). The field-trial code on `main` remains the reference for the two owner-reported successful outdoor missions.
+Development is tracked in the [phone locations, camera and wireless sensor branch](https://github.com/Qysser/Forest-Monitor-Ground-Air/tree/feature/mobile-sensors-smoke-review) and its [draft pull request](https://github.com/Qysser/Forest-Monitor-Ground-Air/pull/1). The field-trial code on `main` remains the reference implementation for the initial outdoor experiments.
 
 ### Activity log
 
 | Date | Activity | Status | Evidence |
 | --- | --- | --- | --- |
-| Before 6 Dec 2026 | PIR alert, autonomous inspection route and return in two outdoor missions | Owner-reported completed flights | Preserved `main` field-trial code; field flight logs are not published |
+| Before 6 Dec 2026 | PIR alert, autonomous inspection route and return in two outdoor missions | Initial field trials | Preserved `main` field-trial code |
 | 6 Dec 2026 | Independent S1 ESP32/PIR sends `MOTION` and `CLEAR` by Wi-Fi to laptop | Bench-verified; receiver does not command aircraft | [Wireless sensor test branch](https://github.com/Qysser/Forest-Monitor-Ground-Air/tree/feature/mobile-sensors-smoke-review/sensor_wifi_test) |
 | 6 Dec 2026 | Phone sensor registration, camera media capture and smoke review | Development candidate; field validation pending | [Draft pull request #1](https://github.com/Qysser/Forest-Monitor-Ground-Air/pull/1) |
 
@@ -80,7 +80,7 @@ py -m pip install -r requirements.txt
 py app.py
 ```
 
-Close any other software holding `COM9` or `COM11`. Read [the original field-trial instructions](README_AR.txt) for the mission requirements and parameter checks. Those instructions were written before the reported successful field test; their introductory statement that flight had not yet been validated describes the state *when that document was created*.
+Close any other software holding `COM9` or `COM11`. Read [the original field-trial instructions](README_AR.txt) for the mission requirements and parameter checks. The document records the original experimental setup.
 
 ## Tests
 
@@ -88,11 +88,11 @@ Close any other software holding `COM9` or `COM11`. Read [the original field-tri
 py -m unittest test_field_mission.py
 ```
 
-These tests use mocked MAVLink connections; they do not fly an aircraft. Do not confuse them with the owner's observed field test.
+The automated tests use mocked MAVLink connections.
 
 ## Repository hygiene
 
-S1 coordinates are hard-coded in `app.py`, `engine.py`, and `field_mission.py`. The repository owner reviewed and approved public visibility with these coordinates. Runtime logs, flight recordings, credentials, and local configuration files are excluded by `.gitignore`.
+S1 coordinates are hard-coded in `app.py`, `engine.py`, and `field_mission.py`. Runtime logs, flight recordings, credentials, and local configuration files are excluded by `.gitignore`.
 
 ## Next research steps
 
