@@ -1,12 +1,15 @@
-# Desktop release channel
+# Desktop distribution and update channel
 
-The integration branch is the development source. Stable desktop packages are distributed through versioned GitHub Releases in the ground–air repository until a dedicated repository is available.
+The integration branch is the development source. The Windows launcher checks [update-channel.json](update-channel.json) at startup, comparing semantic versions. Its current baseline is 1.0.1.
 
-- Tag: `desktop-vMAJOR.MINOR.PATCH` (non-draft, non-prerelease).
-- Asset: `ForestGuard_Desktop_Update.zip`.
-- Require the GitHub asset SHA-256 digest and an exact version match in `desktop-version.json`.
-- Package only approved desktop source/asset files; exclude local SQLite files, captures, settings, sensor coordinates, tokens, virtual environments, and the checkpoint. Model updates are independently versioned and evaluated.
-- Update is offered at startup and applied only after consent, with backup and path/size/hash validation.
-- Windows bootstrap is installed once; subsequent normal launches use the branded shortcut.
+To publish a subsequent version:
+1. Test the intended desktop source files and version metadata.
+2. Commit approved replacement files under desktop/distribution/ (including desktop-version.json).
+3. Publish a manifest with version, the exact 40-character distribution commit SHA, and a files object keyed by approved relative paths. Each value contains size (bytes) and sha256 (hex).
+4. The launcher offers the update after explicit user consent, downloads only the named files from that immutable commit, verifies hashes and size, creates a backup and applies only allowed paths.
 
-**Status:** protocol and local update archive validation implemented in the maintenance candidate. No production desktop release asset has been published yet. Do not advertise a released updater before end-to-end validation.
+The updater does not replace SQLite data, sensor coordinates, local settings, captures, virtual environments, the checkpoint or its own launcher. Model updates must retain independent research provenance.
+
+GitHub Releases can later provide packaged installers; the manifest-based maintenance channel does not require the user to download a new archive for each source update.
+
+**Validation:** local synthetic manifest tests, checksum rejection, forbidden-path rejection and preservation of records passed. The baseline does not distribute a newer update yet. End-to-end Windows update delivery and external map loading remain to be tested.
