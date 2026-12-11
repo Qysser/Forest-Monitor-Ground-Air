@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="400" height="430" viewBox="0 0 400 430" role="img" aria-labelledby="title">
+<title id="title">Forest Guard shield and symmetrical palm frond</title>
+<g id="shield"><path id="shield-outline" d="M 200,23 C 249,47 302,58 355,61 L 355,178 C 355,287 290,365 200,407 C 110,365 45,287 45,178 L 45,61 C 98,58 151,47 200,23 Z" fill="none" stroke="#124f38" stroke-width="15" stroke-linejoin="round"/></g>
+<g id="palm-frond">
+<path id="central-stem" fill="#216c42" d="M200 86 C197 152 195 232 194 337 Q194 348 200 356 Q206 348 206 337 C205 232 203 152 200 86 Z"/>
+<g id="leaflet-pair-01" fill="#a4c947"><path id="left-01" d="M197 134 C178 120 162 95 158 77 C181 83 195 102 197 134 Z"/><path id="right-01" d="M197 134 C178 120 162 95 158 77 C181 83 195 102 197 134 Z" transform="translate(400 0) scale(-1 1)"/></g>
+<g id="leaflet-pair-02" fill="#80b843"><path id="left-02" d="M197 164 C167 149 137 117 125 96 C161 101 186 123 197 164 Z"/><path id="right-02" d="M197 164 C167 149 137 117 125 96 C161 101 186 123 197 164 Z" transform="translate(400 0) scale(-1 1)"/></g>
+<g id="leaflet-pair-03" fill="#59a63c"><path id="left-03" d="M196 195 C150 181 111 145 94 119 C137 123 177 149 196 195 Z"/><path id="right-03" d="M196 195 C150 181 111 145 94 119 C137 123 177 149 196 195 Z" transform="translate(400 0) scale(-1 1)"/></g>
+<g id="leaflet-pair-04" fill="#378f45"><path id="left-04" d="M196 226 C143 217 98 181 74 148 C124 151 172 183 196 226 Z"/><path id="right-04" d="M196 226 C143 217 98 181 74 148 C124 151 172 183 196 226 Z" transform="translate(400 0) scale(-1 1)"/></g>
+<g id="leaflet-pair-05" fill="#278449"><path id="left-05" d="M195 257 C142 251 102 221 82 188 C130 191 170 219 195 257 Z"/><path id="right-05" d="M195 257 C142 251 102 221 82 188 C130 191 170 219 195 257 Z" transform="translate(400 0) scale(-1 1)"/></g>
+<g id="leaflet-pair-06" fill="#207448"><path id="left-06" d="M195 286 C152 282 119 258 104 231 C144 232 177 254 195 286 Z"/><path id="right-06" d="M195 286 C152 282 119 258 104 231 C144 232 177 254 195 286 Z" transform="translate(400 0) scale(-1 1)"/></g>
+<g id="leaflet-pair-07" fill="#176744"><path id="left-07" d="M195 314 C163 310 141 292 130 271 C159 273 181 291 195 314 Z"/><path id="right-07" d="M195 314 C163 310 141 292 130 271 C159 273 181 291 195 314 Z" transform="translate(400 0) scale(-1 1)"/></g>
+<g id="leaflet-pair-08" fill="#10583c"><path id="left-08" d="M195 336 C174 333 158 321 150 306 C171 308 186 321 195 336 Z"/><path id="right-08" d="M195 336 C174 333 158 321 150 306 C171 308 186 321 195 336 Z" transform="translate(400 0) scale(-1 1)"/></g>
+</g>
+</svg>

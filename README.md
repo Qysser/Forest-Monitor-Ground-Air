@@ -1,3 +1,5 @@
+<img src="assets/forest_guard_color.svg" alt="Forest Guard official shield and palm logo" width="88" align="right">
+
 # Forest Monitor — Ground–Air
 
 > **Academic research prototype — under active development.** The field-trial version focuses on ground sensing and UAV integration.
