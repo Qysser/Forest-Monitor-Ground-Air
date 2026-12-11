@@ -1,0 +1,42 @@
+# Forest Guard Desktop — integration development roadmap
+
+**Baseline:** Desktop V1 is an exploratory integrated application. V1.0.1 is a targeted map and desktop-launcher maintenance candidate. Physical-device validation and future integrated releases are tracked independently from the visual classifier research.
+
+## Architecture and provenance
+
+- [Visual AI research](https://github.com/Qysser/UAV-Forest-Smoke-Classification): training, datasets, model catalogue, evaluation evidence and E04 (three classifier heads, weights 5:3:1, threshold 0.35).
+- [Ground–air engineering](https://github.com/Qysser/Forest-Monitor-Ground-Air): sensor communication, camera acquisition, flight experiment evidence and hardware development.
+- This integration branch: desktop presentation, shared observations, geographic context, research experiment records, deployment tooling and release coordination. No replacement of either research history.
+
+## V2 requirements and acceptance criteria
+
+| ID | Component | Requirement / acceptance |
+|---|---|---|
+| FG-01 | Visual identity | Preserve the shield-and-palm mark, botanical green theme, two fixed-sidebar pages, independent scrolling, accessible motion and secondary dialogs. |
+| FG-02 | Analysis modes | Select Visual Only, Geographic Analysis, or Integrated Monitoring for each observation source (local import, camera, sensor-associated images). Store the selected mode and provenance with the result. Unlocated imports must not inherit a sensor location or fetch its weather. Geographic mode needs an explicit location and capture date; distinguish current from historical weather. |
+| FG-03 | Automation | Independent, persistent switches for automatic image classification, weather context, fire-history context, periodic acquisition and alerts. Manual analysis remains available. Keep model E04 scores distinct from contextual interpretation until independently validated. |
+| FG-04 | Map | Real OpenStreetMap/Leaflet geographic view; accurate registered sensor markers and existing database zone centers; 500 m default diameter, adjustable; pan, zoom, fit, click-to-enter sensor coordinates, attribution, visible unavailable state when tiles fail. No fabricated live aircraft markers. |
+| FG-05 | Phone | Dedicated phone registration and network sharing function, separate from aircraft camera. Diagnose address selection, LAN reachability, browser location permission and trusted HTTPS; retain manual map coordinates. |
+| FG-06 | Camera | Separate connection controls and live-view panel for the aircraft camera, automatic preview upon a successful connection, explicit disconnected/stale state and local capture archive. Reconnection after link loss must be tested with physical camera. |
+| FG-07 | Experiments | Real observations are the default workflow. Keep simulation as a small, explicit testing option under settings; never persist simulated observations as hardware evidence. Add experiment history and record intended acquisition parameters, actual timestamps, image counts, hold duration and outcomes. |
+| FG-08 | Aircraft observations | Integrate read-only aircraft status and experiment record links; distinguish last-known telemetry from live data, record observed launch, return and landing outcomes when evidence is available. Existing flight-controller procedures remain separate from the environmental desktop release. Do not infer completion from link loss. |
+| FG-09 | Time and energy | Use measured operation durations to estimate completion and show elapsed/estimated/remaining time. Store operator-entered measured energy and battery capacity; show unavailable rather than an invented battery estimate. |
+| FG-10 | Environmental context | Weather zones use registered center and radius, refreshed at activation, relevant events and configurable intervals. Present rain, wind and context availability as advisory information; unknown weather and unknown battery are explicit states. Historical fire data is a separate planned source. |
+| FG-11 | Installation | One desktop shortcut with approved Forest Guard ICO; use the local compatible Python environment, verify required imports, ask consent before installing missing dependencies, verify after installation and write diagnostic logs. |
+| FG-12 | Updates | Check versioned GitHub desktop releases on startup. Ask before download, verify SHA-256 digest, restrict update files, create backup and preserve data, settings, model and environment. Test on Windows before publishing production releases. |
+| FG-13 | Research traceability | Keep the AI model research repository and hardware repository independently maintained. Link changes and evidence, not undocumented performance claims. |
+
+## Development sequence
+
+1. Geographic map hotfix and Windows shortcut/bootstrap; verify on the user's actual Windows installation.
+2. Source-specific analysis mode and context provenance; remove misleading default weather association for unlocated photos.
+3. Phone registration reachability and camera live preview; physical wireless sensor and camera tests.
+4. Experiment records and read-only telemetry integration; timing and energy evidence.
+5. Historical fire data and validated environmental fusion; packaging, release tests and documentation.
+
+## Current evidence
+
+- Local V1 model inference and SQLite logging were tested in development.
+- Map patch syntax and repeat-install behavior were tested on a copy of V1.
+- Update archive handling was tested with synthetic releases, valid checksum, invalid checksum, forbidden data paths and preserved local records.
+- Windows shortcut creation, external map loading, real wireless sensor behavior and end-to-end release delivery require device/Windows verification.
