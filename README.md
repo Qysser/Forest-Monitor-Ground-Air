@@ -4,6 +4,28 @@
 
 This repository preserves the **Forest_Monitor_Field_Trial** version of the ground station. The project connects an ESP32/PIR ground alert to an ArduPilot quadcopter mission. The owner reported successful physical field flights with this version. The application code has been copied without changing its mission logic.
 
+## Project vision — persistent autonomous monitoring
+
+Forest Guard aims to become an integrated, continuously operating environmental monitoring system. Its core purpose is to collect observations autonomously, analyse ground-sensor and aerial-image data, refresh environmental context and maintain an evolving location-linked database without routine manual input. Periodic survey data are intended to supplement continuous ground observations, including when no alarm is present.
+
+Human involvement is an exceptional path for suspected or confirmed fire requiring response, maintenance or system faults, and uncertainty that remains unresolved after automatic reassessment. The design aims to minimise these exceptions; their actual frequency has not yet been measured. Physical aircraft operations remain subject to applicable authorisation, operating limits, safety requirements and required supervision.
+
+```mermaid
+flowchart TD
+    G[Continuous ground observations] --> A[Automatic environmental assessment]
+    U[Periodic survey observations] -.-> A
+    W[Weather and location context] -.-> A
+    A --> DB[Automatic environmental database update]
+    DB --> N[Next monitoring cycle]
+    N --> G
+    A -.-> X{Exceptional condition?}
+    X -->|Fire response| H[Human intervention if required]
+    X -->|Maintenance or unresolved uncertainty| H
+    X -->|Normal| N
+```
+
+The diagram represents the target architecture. The preserved field-trial release does not yet implement the complete continuous data-acquisition and multimodal assessment loop. Updating environmental records does not automatically change neural-network weights.
+
 ## Related research — Forest Guard visual AI
 
 The visual smoke-classification component is documented in the companion public repository **[UAV Forest Smoke Classification](https://github.com/Qysser/UAV-Forest-Smoke-Classification)**. It investigates transfer learning, class weighting and ensemble learning using MobileNetV3-Small. The selected three-classifier weighted-probability ensemble achieved 87.43% accuracy on a pooled exploratory evaluation; overlapping test entries prevent independent validation. It is not integrated into the preserved ground-station field-trial release.
@@ -38,6 +60,8 @@ Development is tracked in the [phone locations, camera and wireless sensor branc
 2. Connect wireless sensor alerts to the desktop workflow without altering the proven flight-trial release.
 3. Validate airborne camera capture, media transfer and model assessment with real field data.
 4. Measure alert-to-inspection latency, completion and energy use in repeatable trials.
+5. Validate persistent automatic observation collection and database updates, including routine periods without alerts.
+6. Measure data freshness, monitoring continuity and the frequency of exceptional human interventions.
 
 ## Current implementation
 
