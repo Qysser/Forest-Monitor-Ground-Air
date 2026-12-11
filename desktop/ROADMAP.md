@@ -23,7 +23,7 @@
 | FG-09 | Time and energy | Use measured operation durations to estimate completion and show elapsed/estimated/remaining time. Store operator-entered measured energy and battery capacity; show unavailable rather than an invented battery estimate. |
 | FG-10 | Environmental context | Weather zones use registered center and radius, refreshed at activation, relevant events and configurable intervals. Present rain, wind and context availability as advisory information; unknown weather and unknown battery are explicit states. Historical fire data is a separate planned source. |
 | FG-11 | Installation | One desktop shortcut with approved Forest Guard ICO; use the local compatible Python environment, verify required imports, ask consent before installing missing dependencies, verify after installation and write diagnostic logs. |
-| FG-12 | Updates | Check versioned GitHub desktop releases on startup. Ask before download, verify SHA-256 digest, restrict update files, create backup and preserve data, settings, model and environment. Test on Windows before publishing production releases. |
+| FG-12 | Updates | Check the versioned GitHub update-channel manifest on startup. Ask before download, fetch approved files from the exact distribution commit, verify per-file SHA-256 and size, restrict update files, create backup and preserve data, settings, model and environment. Test on Windows before activating the next production version. |
 | FG-13 | Research traceability | Keep the AI model research repository and hardware repository independently maintained. Link changes and evidence, not undocumented performance claims. |
 
 ## Development sequence
