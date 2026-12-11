@@ -1,13 +1,8 @@
-# Forest Guard desktop 1.1.0 — integration test release
+# Forest Guard desktop 1.2.0 — device connection test release
 
-- Source-specific modes and automatic-analysis preferences; imported images without provenance default to visual-only inference. Located observations record coordinates, capture time, context status and archive provenance.
-- Current weather only for recent located observations. Historical weather and fire-history acquisition are explicitly marked as not connected. E04 scores remain visual-only.
-- Separate camera dialog with real JPEG frame refresh, capture and archive; phone registration dialog exposes laptop IPv4 choices and manual coordinate registration.
-- Persistent experimental records, operator-observed outcomes, linked images, optional recorded measurements and duration estimates from completed records of the same type.
-- Simulation tools hidden by default. Existing visual identity, geographic map, weather zones, wireless listener and SQLite records preserved.
+- Persistent sensor IPv4 label, comparison with authenticated source IP, and integrated Wi-Fi listener start/stop.
+- Camera IPv4/HTTP address can be saved before connecting.
+- Aircraft serial receive-only telemetry with COM-port enumeration, heartbeat freshness, GPS fix, satellite count and reported battery values; optional consent-based pymavlink installation.
+- Existing visual identity, model, weather, local records and observation modes preserved.
 
-## Validation
-
-Python and JavaScript syntax, actual packaged E04 inference on a generated test image, source-mode and context isolation, database migration, experiment records and duration estimates passed locally. An offline browser test with a mock local API verified navigation, settings, operation dialog, camera and phone dialogs, and simulation preference.
-
-The new experimental record is not a flight controller and does not issue aircraft commands. The camera preview uses successive JPEG frames, not a full-rate MJPEG video stream. Automatic phone GPS still requires a trusted HTTPS origin. Sensor-associated image preferences are stored; the current PIR receiver delivers motion events, not images. External map tiles, physical camera and sensor communication, Windows runtime and remote update delivery require real-device testing. The original model checkpoint is not altered.
+Validation: Python compilation and JavaScript syntax checks passed. Local tests verified address validation and persistence, an authenticated HTTP sensor message on loopback, and telemetry processing with mocked serial/parser objects. Physical ESP32, camera, flight controller, pymavlink parser compatibility and Windows runtime still require device verification. No outbound aircraft commands are transmitted. No flight-control logic is modified.
