@@ -1,3 +1,5 @@
+<img src="assets/forest_guard_color.svg" alt="Forest Guard official shield and palm logo" width="88" align="right">
+
 # Forest Monitor — Ground–Air
 
 > **Academic research prototype — development branch.** This branch focuses on sensor registration, camera integration and visual analysis.
