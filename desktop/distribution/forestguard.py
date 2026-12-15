@@ -334,6 +334,22 @@ class State:
                     'folder':str((self.folder/'captures'/'psram').resolve()),
                     'note':'Visual only: the ESP did not provide capture time or geographic location.'}
         finally:self.camera_sync_lock.release()
+    def camera_psram_files(self):
+        records=self.rows('''SELECT i.observation_id AS id,i.path,v.label,v.score
+            FROM camera_psram_imports i LEFT JOIN visual_results v ON v.id=i.observation_id
+            ORDER BY i.rowid DESC LIMIT 50''')
+        return [{'id':r['id'],'name':Path(r['path']).name,'label':r['label'],'score':r['score']}
+                for r in records]
+    def camera_psram_photo(self,identifier):
+        if not re.fullmatch(r'[0-9a-f]{32}',identifier):raise ValueError('Invalid photo identifier')
+        records=self.rows('SELECT path FROM camera_psram_imports WHERE observation_id=?',(identifier,))
+        if not records:raise ValueError('Photo not found')
+        root=(self.folder/'captures'/'psram').resolve()
+        path=(self.folder/records[0]['path']).resolve()
+        if path.parent!=root or not path.is_file():raise ValueError('Photo unavailable')
+        data=path.read_bytes()
+        if len(data)>5_000_000:raise ValueError('Photo too large')
+        return {'name':path.name,'blob':base64.b64encode(data).decode('ascii')}
     def lan_addresses(self):
         try: return sorted({x[4][0] for x in socket.getaddrinfo(socket.gethostname(),None,socket.AF_INET) if not x[4][0].startswith('127.')})
         except OSError:return []
@@ -566,6 +582,10 @@ def serve(app,port=0):
                 b=(ROOT/'index.html').read_text(encoding='utf-8').replace('__FG_TOKEN__',token).encode();self.send_response(200);self.send_header('Content-Type','text/html; charset=utf-8');self.send_header('Cache-Control','no-store');self.end_headers();self.wfile.write(b);return
             if not self.auth():return self.reply({'error':'Unauthorized'},403)
             if p=='/api/state':return self.reply(app.snapshot())
+            if p=='/api/camera/psram/files':return self.reply({'items':app.camera_psram_files()})
+            if p=='/api/camera/psram/photo':
+                try:return self.reply(app.camera_psram_photo(parse_qs(urlsplit(self.path).query).get('id',[''])[0]))
+                except ValueError as e:return self.reply({'error':str(e)},400)
             if p=='/api/visual-records':
                 query=parse_qs(urlsplit(self.path).query)
                 try:return self.reply(app.visual_records(query.get('offset',['0'])[0],query.get('limit',['10'])[0]))

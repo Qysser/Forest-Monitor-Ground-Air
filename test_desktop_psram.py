@@ -102,6 +102,13 @@ class CameraPsramTests(unittest.TestCase):
                 self.assertEqual((rows[0]['source'], rows[0]['mode']), ('camera', 'visual'))
                 self.assertIsNone(rows[0]['capture_utc'])
                 self.assertIsNone(rows[0]['latitude'])
+                photos=app.camera_psram_files()
+                self.assertEqual(len(photos),1)
+                self.assertEqual(photos[0]['name'],'FG_0000.jpg')
+                self.assertIsNone(photos[0]['label'])
+                import base64
+                self.assertEqual(base64.b64decode(app.camera_psram_photo(photos[0]['id'])['blob']),jpeg())
+                with self.assertRaises(ValueError):app.camera_psram_photo('../FG_0000.jpg')
             finally:
                 app.shutdown()
 
