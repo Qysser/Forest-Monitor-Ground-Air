@@ -129,6 +129,17 @@ class CameraPsramTests(unittest.TestCase):
                 arm.assert_called_once_with('10.41.66.50', 'private-test-key', 120, 10)
                 self.assertEqual(result['status'], 'armed')
                 self.assertNotIn('private-test-key', app.config.read_text() if app.config.exists() else '')
+                photo = app.folder / 'captures' / 'psram' / 'FG_0000.jpg'
+                photo.parent.mkdir(parents=True)
+                photo.write_bytes(jpeg())
+                with patch.object(camera_psram, 'sync_photos', side_effect=lambda *a, **k: [k['on_saved'](photo)]):
+                    app.camera_psram_sync({'url': '10.41.66.50', 'key': 'private-test-key'})
+                headers = {'X-FG-Token': token}
+                items = json.load(urlopen(Request(base + '/api/camera/psram/files', headers=headers)))['items']
+                self.assertEqual(len(items), 1)
+                detail = json.load(urlopen(Request(base + '/api/camera/psram/photo?id=' + items[0]['id'], headers=headers)))
+                import base64
+                self.assertEqual(base64.b64decode(detail['blob']), jpeg())
             finally:
                 server.shutdown(); server.server_close(); app.shutdown()
 
