@@ -317,16 +317,28 @@ class State:
         w=self.rows('SELECT * FROM weather_observations ORDER BY retrieved_utc DESC LIMIT 50'); latest={}
         for r in w:
             latest.setdefault(r['sensor_id'],{k:v for k,v in r.items() if k!='raw_json'})
-        results=self.rows('SELECT * FROM visual_results ORDER BY stamp DESC LIMIT 30')
-        for r in results:
-            pol=self.rows('SELECT policy FROM visual_policies WHERE id=?',(r['id'],));r['policy']=pol[0]['policy'] if pol else 'e04'
-            env=self.rows('SELECT result FROM environmental_assessments WHERE id=?',(r['id'],));r['environmental_assessment']=json.loads(env[0]['result']) if env else None
-            r['heads']=json.loads(r['heads']); ctx=self.rows('SELECT * FROM observation_context WHERE id=?',(r['id'],));r['context']=ctx[0] if ctx else {'mode':'legacy','source':'unknown','weather_status':'UNVERIFIED_LEGACY_ASSOCIATION'}
-            linked=self.rows('''SELECT w.* FROM event_weather_context e JOIN weather_observations w ON w.sensor_id=e.sensor_id AND w.latitude=e.latitude AND w.longitude=e.longitude AND w.observed_utc=e.observed_utc AND w.source=e.source WHERE e.event_id=? AND e.status IN ('STORED','UNCHANGED') ORDER BY e.completed_utc DESC LIMIT 1''',(r['id'],))
-            if linked:r['context']['weather']={k:v for k,v in linked[0].items() if k!='raw_json'}
+        results=self.visual_records(limit=10)['items']
+        recent_seconds=self.rows('SELECT seconds FROM visual_results ORDER BY stamp DESC LIMIT 30')
         operations=self.rows('SELECT * FROM operation_records ORDER BY started_utc DESC LIMIT 100')
         for op in operations:op['metadata']=json.loads(op['metadata'])
-        return {'environmental':self.environmental_snapshot(),'connections':self.connections(),'sensors':sensors,'zones':self.rows('SELECT * FROM zones'),'weather':latest,'weather_status':self.weather_status.copy(),'events':self.rows('SELECT * FROM app_events ORDER BY stamp DESC LIMIT 100'),'visuals':results,'energy':self.rows('SELECT * FROM energy_readings ORDER BY stamp DESC LIMIT 100'),'operations':operations,'lan_addresses':self.lan_addresses(),'observations':self.rows('SELECT * FROM observation_context ORDER BY rowid DESC LIMIT 100'),'settings':self.settings.copy(),'monitor':self.monitor,'wireless':self.wireless is not None,'serial':bool(self.serial_worker and self.serial_worker.is_alive()),'phone_url':self.phone_url,'model':self.model_status,'camera':('Last frame stale' if self.camera_status=='Live frame received' and time.monotonic()-self.camera_last_at>10 else self.camera_status),'average_seconds':sum(r['seconds'] for r in results)/len(results) if results else None}
+        return {'environmental':self.environmental_snapshot(),'connections':self.connections(),'sensors':sensors,'zones':self.rows('SELECT * FROM zones'),'weather':latest,'weather_status':self.weather_status.copy(),'events':self.rows('SELECT * FROM app_events ORDER BY stamp DESC LIMIT 100'),'visuals':results,'energy':self.rows('SELECT * FROM energy_readings ORDER BY stamp DESC LIMIT 100'),'operations':operations,'lan_addresses':self.lan_addresses(),'observations':self.rows('SELECT * FROM observation_context ORDER BY rowid DESC LIMIT 100'),'settings':self.settings.copy(),'monitor':self.monitor,'wireless':self.wireless is not None,'serial':bool(self.serial_worker and self.serial_worker.is_alive()),'phone_url':self.phone_url,'model':self.model_status,'camera':('Last frame stale' if self.camera_status=='Live frame received' and time.monotonic()-self.camera_last_at>10 else self.camera_status),'average_seconds':sum(r['seconds'] for r in recent_seconds)/len(recent_seconds) if recent_seconds else None}
+    def visual_records(self,offset=0,limit=10):
+        offset=max(0,int(offset));limit=max(1,min(50,int(limit)))
+        with self.connect() as db:
+            total=db.execute('SELECT COUNT(*) FROM visual_results').fetchone()[0]
+            records=[dict(r) for r in db.execute('SELECT * FROM visual_results ORDER BY stamp DESC, rowid DESC LIMIT ? OFFSET ?',(limit,offset))]
+            for r in records:
+                rid=r['id']
+                pol=db.execute('SELECT policy FROM visual_policies WHERE id=?',(rid,)).fetchone()
+                env=db.execute('SELECT result FROM environmental_assessments WHERE id=?',(rid,)).fetchone()
+                ctx=db.execute('SELECT * FROM observation_context WHERE id=?',(rid,)).fetchone()
+                r['policy']=pol['policy'] if pol else 'e04'
+                r['environmental_assessment']=json.loads(env['result']) if env else None
+                r['heads']=json.loads(r['heads'])
+                r['context']=dict(ctx) if ctx else {'mode':'legacy','source':'unknown','weather_status':'UNVERIFIED_LEGACY_ASSOCIATION'}
+                linked=db.execute('''SELECT w.* FROM event_weather_context e JOIN weather_observations w ON w.sensor_id=e.sensor_id AND w.latitude=e.latitude AND w.longitude=e.longitude AND w.observed_utc=e.observed_utc AND w.source=e.source WHERE e.event_id=? AND e.status IN ('STORED','UNCHANGED') ORDER BY e.completed_utc DESC LIMIT 1''',(rid,)).fetchone()
+                if linked:r['context']['weather']={k:v for k,v in dict(linked).items() if k!='raw_json'}
+        return {'items':records,'total':total,'offset':offset,'next_offset':offset+len(records) if offset+len(records)<total else None}
     def save_settings(self,d):
         v=int(d.get('diameter',self.settings['diameter'])); interval=int(d.get('interval',self.settings['interval']))
         if not 100<=v<=10000 or interval<60:raise ValueError('Invalid zone or refresh interval')
@@ -522,6 +534,10 @@ def serve(app,port=0):
                 b=(ROOT/'index.html').read_text(encoding='utf-8').replace('__FG_TOKEN__',token).encode();self.send_response(200);self.send_header('Content-Type','text/html; charset=utf-8');self.send_header('Cache-Control','no-store');self.end_headers();self.wfile.write(b);return
             if not self.auth():return self.reply({'error':'Unauthorized'},403)
             if p=='/api/state':return self.reply(app.snapshot())
+            if p=='/api/visual-records':
+                query=parse_qs(urlsplit(self.path).query)
+                try:return self.reply(app.visual_records(query.get('offset',['0'])[0],query.get('limit',['10'])[0]))
+                except ValueError:return self.reply({'error':'Invalid archive page'},400)
             if p=='/api/ports':return self.reply(app.serial_ports())
             if p.startswith('/api/job/'):return self.reply(app.jobs.get(p.split('/')[-1],{'status':'unknown'}))
             return self.reply({'error':'Unknown route'},404)
