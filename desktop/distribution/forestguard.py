@@ -1,18 +1,41 @@
 """Forest Guard desktop: environmental observations and local AI, one UI."""
 import subprocess, sys, csv
-import argparse, base64, hashlib, hmac, html, io, ipaddress, json, math, os, re, secrets, socket, socketserver, sqlite3, tempfile, threading, time, uuid, webbrowser
+import argparse, base64, ctypes, hashlib, hmac, html, io, ipaddress, json, math, os, re, secrets, socket, socketserver, sqlite3, tempfile, threading, time, uuid, webbrowser
 from urllib.request import build_opener, ProxyHandler, HTTPRedirectHandler, Request
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone, timedelta
 from zoneinfo import ZoneInfo
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from ctypes import wintypes
 from urllib.parse import urlsplit, parse_qs, urlencode
 from weather_collector import initialize, refresh_for_event
 from sensor_registry import SensorRegistry
 
 ROOT=Path(__file__).resolve().parent
 DATA=ROOT/'data'
+class _DataBlob(ctypes.Structure):
+    _fields_=[('cbData',wintypes.DWORD),('pbData',ctypes.POINTER(ctypes.c_ubyte))]
+
+def _camera_key_dpapi(data,protect):
+    if os.name!='nt':raise ValueError('Saving the camera key requires Windows')
+    source=(ctypes.c_ubyte*len(data)).from_buffer_copy(data)
+    incoming=_DataBlob(len(data),source)
+    outgoing=_DataBlob()
+    crypt=ctypes.WinDLL('crypt32',use_last_error=True)
+    kernel=ctypes.WinDLL('kernel32',use_last_error=True)
+    name='CryptProtectData' if protect else 'CryptUnprotectData'
+    fn=getattr(crypt,name)
+    fn.argtypes=[ctypes.POINTER(_DataBlob),ctypes.c_void_p,ctypes.POINTER(_DataBlob),ctypes.c_void_p,ctypes.c_void_p,wintypes.DWORD,ctypes.POINTER(_DataBlob)]
+    fn.restype=wintypes.BOOL
+    kernel.LocalFree.argtypes=[ctypes.c_void_p]
+    kernel.LocalFree.restype=ctypes.c_void_p
+    # User account scope; do not use CRYPTPROTECT_LOCAL_MACHINE.
+    if not fn(ctypes.byref(incoming),None,None,None,None,0x1,ctypes.byref(outgoing)):
+        raise ValueError('Windows could not '+('protect' if protect else 'unlock')+' the camera key')
+    try:return ctypes.string_at(outgoing.pbData,outgoing.cbData)
+    finally:kernel.LocalFree(ctypes.cast(outgoing.pbData,ctypes.c_void_p))
+
 def now(): return datetime.now(timezone.utc).isoformat()
 def distance(a,b):
     p,q=map(math.radians,(a[0],b[0])); d=math.radians(b[1]-a[1]); h=math.sin((q-p)/2)**2+math.cos(p)*math.cos(q)*math.sin(d/2)**2
@@ -401,13 +424,43 @@ class State:
             self.camera_status='Unavailable / stale';raise
     def camera_psram_arm(self,d):
         duration=int(d.get('duration',120));interval=int(d.get('interval',10))
-        _psram_arm_timer(d['url'],d['key'],duration,interval)
+        if d.get('key'):self.save_camera_key(d['key'])
+        _psram_arm_timer(d['url'],self.camera_key(d),duration,interval)
         self.event('camera_psram_armed','',f'{duration} seconds, {interval} second interval')
         return {'status':'armed','duration':duration,'interval':interval}
+    def camera_key_path(self):return self.folder/'camera_key.dpapi'
+    def camera_key_status(self):return {'saved':self.camera_key_path().is_file()}
+    def save_camera_key(self,key):
+        if not isinstance(key,str) or not key or key=='CHANGE_THIS_LOCAL_KEY' or len(key)>256:
+            raise ValueError('Enter the camera archive key')
+        encrypted=_camera_key_dpapi(key.encode('utf-8'),True)
+        path=self.camera_key_path();path.parent.mkdir(parents=True,exist_ok=True)
+        temporary=None
+        try:
+            with tempfile.NamedTemporaryFile(dir=path.parent,suffix='.partial',delete=False) as f:
+                temporary=Path(f.name);f.write(encrypted);f.flush();os.fsync(f.fileno())
+            os.replace(temporary,path)
+        finally:
+            if temporary is not None:temporary.unlink(missing_ok=True)
+        return self.camera_key_status()
+    def camera_key(self,d):
+        if d.get('key'):return d['key']
+        path=self.camera_key_path()
+        if not path.is_file():raise ValueError('Enter and save the camera archive key')
+        blob=path.read_bytes()
+        if not blob or len(blob)>16384:raise ValueError('Saved camera key is invalid')
+        return _camera_key_dpapi(blob,False).decode('utf-8')
+    def camera_key_action(self,d):
+        if d.get('action')=='save':return self.save_camera_key(d.get('key'))
+        if d.get('action')=='forget':
+            self.camera_key_path().unlink(missing_ok=True)
+            return self.camera_key_status()
+        raise ValueError('Unknown camera key action')
     def camera_psram_sync(self,d):
         if not self.camera_sync_lock.acquire(blocking=False):raise ValueError('Camera sync already in progress')
         imported=[];previous=[]
         try:
+            if d.get('key'):self.save_camera_key(d['key'])
             def register(path):
                 relative=str(path.relative_to(self.folder));digest=hashlib.sha256(path.read_bytes()).hexdigest()
                 existing=self.rows('SELECT observation_id,digest FROM camera_psram_imports WHERE path=?',(relative,))
@@ -421,7 +474,7 @@ class State:
                 with self.connect() as db:
                     db.execute('INSERT INTO camera_psram_imports VALUES(?,?,?)',(relative,result['id'],digest))
                 imported.append({'file':path.name,'id':result['id'],'status':result['status']})
-            files=_psram_sync_photos(d['url'],d['key'],self.folder/'captures'/'psram',on_saved=register)
+            files=_psram_sync_photos(d['url'],self.camera_key(d),self.folder/'captures'/'psram',on_saved=register)
             self.event('camera_psram_synced','',f'{len(files)} transferred, {len(imported)} newly archived')
             return {'transferred':len(files),'imported':imported,'previously_archived':previous,
                     'folder':str((self.folder/'captures'/'psram').resolve()),
@@ -675,6 +728,7 @@ def serve(app,port=0):
                 b=(ROOT/'index.html').read_text(encoding='utf-8').replace('__FG_TOKEN__',token).encode();self.send_response(200);self.send_header('Content-Type','text/html; charset=utf-8');self.send_header('Cache-Control','no-store');self.end_headers();self.wfile.write(b);return
             if not self.auth():return self.reply({'error':'Unauthorized'},403)
             if p=='/api/state':return self.reply(app.snapshot())
+            if p=='/api/camera/psram/key':return self.reply(app.camera_key_status())
             if p=='/api/camera/psram/files':return self.reply({'items':app.camera_psram_files()})
             if p=='/api/camera/psram/photo':
                 try:return self.reply(app.camera_psram_photo(parse_qs(urlsplit(self.path).query).get('id',[''])[0]))
@@ -710,6 +764,7 @@ def serve(app,port=0):
                     r={'blob':base64.b64encode(data).decode('ascii'),'stamp':now(),'url':address}
                 elif p=='/api/camera/psram/arm':r=app.camera_psram_arm(d)
                 elif p=='/api/camera/psram/sync':r=app.camera_psram_sync(d)
+                elif p=='/api/camera/psram/key':r=app.camera_key_action(d)
                 elif p=='/api/devices':app.device_settings(d)
                 elif p=='/api/aircraft/connect':app.start_aircraft(d)
                 elif p=='/api/aircraft/disconnect':app.stop_aircraft()

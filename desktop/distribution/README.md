@@ -1,4 +1,8 @@
-# Forest Guard desktop 1.4.2 — timed camera capture and offline photo review
+# Forest Guard desktop 1.4.3 — saved camera archive key
+
+Enter the ESP32-CAM archive key once in Live Camera and use **Save key**, or enter it when starting or syncing a camera session. The application stores it locally under `data/camera_key.dpapi`, protected for the current Windows user account using DPAPI. Subsequent camera actions can leave the field blank; the key is never returned to the browser or written in `settings.json`, URLs or Git. Use **Forget key** to remove the local copy. If the Windows account or machine changes, enter it again. The camera archive still uses local HTTP, so only use a trusted network.
+
+The saved-key behavior was tested with an OS-protection stub on the Linux development host. Actual Windows DPAPI behavior and camera communication must be checked on the user's laptop.
 
 ## Experimental ESP32-CAM PSRAM transfer
 

@@ -36,6 +36,13 @@ def jpeg():
 
 
 class CameraPsramTests(unittest.TestCase):
+    def setUp(self):
+        # Windows DPAPI is unavailable in this Linux test runner. Verify
+        # persistence behavior while stubbing only the OS protection call.
+        self.dpapi = patch.object(appmod, '_camera_key_dpapi', side_effect=lambda data, protect: data[::-1])
+        self.dpapi.start()
+        self.addCleanup(self.dpapi.stop)
+
     def test_transfer_validates_and_saves_before_ack(self):
         photo = jpeg()
         seen = {'saved': False, 'ack': 0, 'arm': 0, 'stop': 0}
@@ -95,6 +102,8 @@ class CameraPsramTests(unittest.TestCase):
                     first = app.camera_psram_sync({'url': '10.41.66.50', 'key': 'private-test-key', 'analyse': False})
                     second = app.camera_psram_sync({'url': '10.41.66.50', 'key': 'private-test-key', 'analyse': False})
                 self.assertEqual(len(first['imported']), 1)
+                self.assertEqual(app.camera_key({}), 'private-test-key')
+                self.assertNotIn(b'private-test-key', app.camera_key_path().read_bytes())
                 self.assertEqual(second['imported'], [])
                 self.assertEqual(second['previously_archived'], ['FG_0000.jpg'])
                 rows = app.rows('SELECT source,mode,capture_utc,latitude,longitude FROM observation_context')
@@ -112,7 +121,17 @@ class CameraPsramTests(unittest.TestCase):
             finally:
                 app.shutdown()
 
-    def test_local_ui_route_arms_without_saving_the_key(self):
+    def test_camera_key_can_be_forgotten(self):
+        with tempfile.TemporaryDirectory() as folder:
+            app = State(Path(folder))
+            try:
+                self.assertEqual(app.camera_key_action({'action':'save','key':'private-test-key'}), {'saved':True})
+                self.assertEqual(app.camera_key({}), 'private-test-key')
+                self.assertEqual(app.camera_key_action({'action':'forget'}), {'saved':False})
+                with self.assertRaises(ValueError):app.camera_key({})
+            finally:app.shutdown()
+
+    def test_local_ui_route_arms_and_saves_key_outside_plain_settings(self):
         with tempfile.TemporaryDirectory() as folder:
             app = State(Path(folder))
             server = serve(app)
@@ -129,6 +148,11 @@ class CameraPsramTests(unittest.TestCase):
                 arm.assert_called_once_with('10.41.66.50', 'private-test-key', 120, 10)
                 self.assertEqual(result['status'], 'armed')
                 self.assertNotIn('private-test-key', app.config.read_text() if app.config.exists() else '')
+                self.assertEqual(json.load(urlopen(Request(base + '/api/camera/psram/key', headers={'X-FG-Token': token}))), {'saved': True})
+                self.assertNotIn(b'private-test-key', app.camera_key_path().read_bytes())
+                with patch.object(appmod, '_psram_arm_timer') as remembered:
+                    app.camera_psram_arm({'url': '10.41.66.50', 'duration': 120, 'interval': 10})
+                remembered.assert_called_once_with('10.41.66.50', 'private-test-key', 120, 10)
                 photo = app.folder / 'captures' / 'psram' / 'FG_0000.jpg'
                 photo.parent.mkdir(parents=True)
                 photo.write_bytes(jpeg())
