@@ -1,5 +1,13 @@
 # Forest Guard desktop 1.4.1 — opening animation and bounded observation list
 
+## Experimental ESP32-CAM PSRAM transfer
+
+The Live Camera dialog now accepts the camera archive key for the current session only. It can manually start the camera's independent offline timer and, **after the aircraft has returned**, transfer buffered JPEGs into `data/captures/psram`. The key is sent to the camera in `X-Camera-Key`, never put in a URL or saved to `settings.json`. A matching private key must already be configured on the ESP32-CAM. This desktop change does not change the preserved field-trial mission or command the aircraft.
+
+The default timer is 120 seconds with a 10-second interval, producing up to 12 capture attempts, starting immediately when pressed. At the observed high-resolution bench photo sizes (about 139–152 KB) and the camera's logged 2,282,728-byte archive limit, about 15 photos fit if sizes remain similar; the 12-image setting leaves some room but is **not a capacity guarantee**. The first images after reboot may be lower resolution because the camera firmware starts at QVGA; set and verify the intended resolution after powering the aircraft camera. The timer knows neither takeoff time nor S1 arrival. It continues during Wi-Fi loss only while power remains stable. Never stop and sync until the aircraft has returned, since sync sends `/stop` to the camera.
+
+Each imported image is saved and checked on the laptop before the camera receives an ACK. Images also enter the observation archive, optionally running the visual classifier. The ESP32 firmware does not attach actual capture time or location, so imported images are **Visual Only**; no weather or S1 location is inferred from download time. A power reset before transfer erases the camera's PSRAM. Bench HTTP and archive provenance tests pass; the updated Windows interface and physical flight sequence still require validation. The separate [PSRAM firmware project](https://github.com/Qysser/Side-Projects/tree/main/ForestGuard-Camera-PSRAM) remains an experimental contingency.
+
 The opening animation uses the existing Forest Guard mark, lasts about two seconds, and can be replayed from Settings. It does not delay network or device initialization and is skipped when reduced motion is requested.
 
 The Observation archive panel shows the latest 10 visual records. Open archive retrieves older records from the existing SQLite database in groups of 10; it does not delete historical observations. The live state response now sends 10 visual records instead of 30.

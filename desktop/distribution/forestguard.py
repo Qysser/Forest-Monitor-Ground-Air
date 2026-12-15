@@ -1,6 +1,6 @@
 """Forest Guard desktop: environmental observations and local AI, one UI."""
 import subprocess, sys, csv
-import argparse, base64, hmac, html, io, ipaddress, json, math, os, re, secrets, socket, socketserver, sqlite3, threading, time, uuid, webbrowser
+import argparse, base64, hashlib, hmac, html, io, ipaddress, json, math, os, re, secrets, socket, socketserver, sqlite3, threading, time, uuid, webbrowser
 from urllib.request import build_opener, ProxyHandler, HTTPRedirectHandler
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone, timedelta
@@ -48,6 +48,7 @@ class State:
         self.folder=Path(folder); self.folder.mkdir(parents=True,exist_ok=True); self.db=self.folder/'environment.sqlite3'; self.registry=SensorRegistry(self.folder/'sensors.json'); self.fetch=fetch
         self.lock=threading.RLock(); self.pool=ThreadPoolExecutor(max_workers=2); self.model_lock=threading.Lock(); self.stop=threading.Event(); self.services=[]; self.wireless=None; self.phone=None; self.serial_worker=None; self.serial_stop=threading.Event(); self.phone_url=''; self.monitor=False; self.last_sensor={}; self.weather_status={}; self.pending=set(); self.model_status='Not loaded'; self.camera_status='Not tested'; self.camera_last_at=0; self.jobs={}
         self.sensor_peer=None; self.aircraft_worker=None; self.aircraft_stop=threading.Event(); self.aircraft_data={}; self.aircraft_error=''; self.telemetry_install='idle'
+        self.camera_sync_lock=threading.Lock()
         self.settings={'diameter':500,'interval':900,'camera':'','auto_analyse':True,'source_modes':{'manual':'visual','camera':'integrated','sensor':'integrated'},'source_auto':{'manual':True,'camera':True,'sensor':True},'weather_enabled':True,'periodic_enabled':True,'fire_history_enabled':False,'notifications_enabled':True,'simulation_enabled':False,'sensor_ip':'','aircraft_port':'COM11','aircraft_baud':115200,'visual_policy':'consensus'}
         self.environmental_status={'status':'WAITING','detail':'Awaiting environmental analysis','at':now()};self.environmental_thread=None
         self.config=self.folder/'settings.json'
@@ -63,6 +64,7 @@ class State:
             CREATE TABLE IF NOT EXISTS environmental_assessments(id TEXT PRIMARY KEY,result TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS visual_policies(id TEXT PRIMARY KEY,policy TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS observation_context(id TEXT PRIMARY KEY,source TEXT NOT NULL,mode TEXT NOT NULL,sensor TEXT,latitude REAL,longitude REAL,capture_utc TEXT,zone TEXT,weather_status TEXT NOT NULL,fire_status TEXT NOT NULL,archive_path TEXT,operation_id TEXT);
+            CREATE TABLE IF NOT EXISTS camera_psram_imports(path TEXT PRIMARY KEY,observation_id TEXT NOT NULL,digest TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS operation_records(id TEXT PRIMARY KEY,kind TEXT NOT NULL,name TEXT NOT NULL,started_utc TEXT NOT NULL,ended_utc TEXT,status TEXT NOT NULL,metadata TEXT NOT NULL,duration_seconds REAL,estimated_seconds REAL);
             ''')
     def environmental_root(self):
@@ -302,6 +304,36 @@ class State:
             self.camera_status='Live frame received';self.camera_last_at=time.monotonic();return data,address
         except Exception:
             self.camera_status='Unavailable / stale';raise
+    def camera_psram_arm(self,d):
+        from camera_psram import arm_timer
+        duration=int(d.get('duration',120));interval=int(d.get('interval',10))
+        arm_timer(d['url'],d['key'],duration,interval)
+        self.event('camera_psram_armed','',f'{duration} seconds, {interval} second interval')
+        return {'status':'armed','duration':duration,'interval':interval}
+    def camera_psram_sync(self,d):
+        from camera_psram import sync_photos
+        if not self.camera_sync_lock.acquire(blocking=False):raise ValueError('Camera sync already in progress')
+        imported=[];previous=[]
+        try:
+            def register(path):
+                relative=str(path.relative_to(self.folder));digest=hashlib.sha256(path.read_bytes()).hexdigest()
+                existing=self.rows('SELECT observation_id,digest FROM camera_psram_imports WHERE path=?',(relative,))
+                if existing:
+                    if existing[0]['digest']!=digest:raise ValueError('Saved photo changed after import')
+                    previous.append(path.name);return
+                # The ESP does not record capture time or location. Do not assign
+                # download time as capture time or infer the S1 position.
+                result=self.analyse(path.read_bytes(),'PSRAM_'+path.name,'',bool(d.get('analyse',False)),
+                                    {'source':'camera','mode':'visual'})
+                with self.connect() as db:
+                    db.execute('INSERT INTO camera_psram_imports VALUES(?,?,?)',(relative,result['id'],digest))
+                imported.append({'file':path.name,'id':result['id'],'status':result['status']})
+            files=sync_photos(d['url'],d['key'],self.folder/'captures'/'psram',on_saved=register)
+            self.event('camera_psram_synced','',f'{len(files)} transferred, {len(imported)} newly archived')
+            return {'transferred':len(files),'imported':imported,'previously_archived':previous,
+                    'folder':str((self.folder/'captures'/'psram').resolve()),
+                    'note':'Visual only: the ESP did not provide capture time or geographic location.'}
+        finally:self.camera_sync_lock.release()
     def lan_addresses(self):
         try: return sorted({x[4][0] for x in socket.getaddrinfo(socket.gethostname(),None,socket.AF_INET) if not x[4][0].startswith('127.')})
         except OSError:return []
@@ -563,6 +595,8 @@ def serve(app,port=0):
                     data,address=app.camera_frame(d['url']);
                     if app.settings['camera']!=address:app.save_settings({'camera':address})
                     r={'blob':base64.b64encode(data).decode('ascii'),'stamp':now(),'url':address}
+                elif p=='/api/camera/psram/arm':r=app.camera_psram_arm(d)
+                elif p=='/api/camera/psram/sync':r=app.camera_psram_sync(d)
                 elif p=='/api/devices':app.device_settings(d)
                 elif p=='/api/aircraft/connect':app.start_aircraft(d)
                 elif p=='/api/aircraft/disconnect':app.stop_aircraft()
