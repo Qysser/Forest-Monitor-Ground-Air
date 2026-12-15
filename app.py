@@ -93,7 +93,7 @@ class App:
         self.capture_hold=tk.BooleanVar(value=False)
         ttk.Checkbutton(self.panel,text='At S1: hold 18 s, settle 3 s, capture 3 photos and a 5 s clip',
                         variable=self.capture_hold).pack(anchor='w',pady=3)
-        ttk.Checkbutton(self.panel,text='Offline camera timer: take a photo every 3 s during flight; sync after return',
+        ttk.Checkbutton(self.panel,text='Offline SD timer: take a photo every 3 s during flight; sync after return',
                         variable=self.timed_camera).pack(anchor='w',pady=3)
         row=tk.Frame(self.panel,bg='#101e2c');row.pack(fill='x',pady=3)
         for title,var,width in [('Altitude (m)',self.altitude,5),('S1 hold (s)',self.hold_time,5),
@@ -108,7 +108,7 @@ class App:
         row=tk.Frame(self.panel,bg='#101e2c');row.pack(fill='x',pady=3)
         tk.Label(row,text='Camera archive key:',bg='#101e2c',fg='white').pack(side='left')
         ttk.Entry(row,textvariable=self.camera_key,width=27,show='*').pack(side='left',padx=6)
-        ttk.Button(row,text='Sync camera photos',command=self.sync_archive).pack(side='left')
+        ttk.Button(row,text='Sync SD photos',command=self.sync_archive).pack(side='left')
         self.sensor_location=tk.StringVar()
         self.update_location()
         tk.Label(self.panel,textvariable=self.sensor_location,bg='#101e2c',fg='#8ed6e6',anchor='w').pack(fill='x',pady=3)
@@ -287,9 +287,9 @@ class App:
     def arm_offline_camera(self):
         try:
             arm_timer(self.offline_url,self.camera_key.get().strip(),int(self.camera_duration.get()),3)
-            self.events.put(('archive_status','Camera timer armed; photos will be stored during Wi-Fi loss'))
+            self.events.put(('archive_status','Camera SD timer armed; photos will be stored during Wi-Fi loss'))
         except Exception as exc:
-            self.events.put(('archive_status','Camera timer NOT armed: '+str(exc)))
+            self.events.put(('archive_status','Camera SD timer NOT armed: '+str(exc)))
 
     def sync_archive(self):
         if self.archive_syncing:return
@@ -309,7 +309,7 @@ class App:
                 except (OSError,TimeoutError) as exc:
                     if attempt==23:raise exc
                     time.sleep(5)
-        except Exception as exc:self.events.put(('archive_status','Camera photo sync unavailable: '+str(exc)))
+        except Exception as exc:self.events.put(('archive_status','Camera SD sync unavailable: '+str(exc)))
         finally:self.events.put(('archive_done',None))
 
     def test_camera(self):
@@ -512,7 +512,7 @@ class App:
             elif kind=='archive_status':self.log(value)
             elif kind=='archive_done':self.archive_syncing=False
             elif kind=='archive_photos':
-                self.log(f'Camera photo sync: {len(value)} new photo(s); saved in captures/camera_sd')
+                self.log(f'Camera SD sync: {len(value)} new photo(s); saved in captures/camera_sd')
                 for path in value:self.events.put(('media_uploaded',(path,'image/jpeg')))
             elif kind=='uploaded_photo_result':
                 from smoke_review import review_outcome
