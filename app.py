@@ -14,6 +14,7 @@ from engine import Controller, SENSORS
 from phone_portal import PhonePortal
 from sensor_registry import SensorRegistry
 from camera_capture import normalize_camera_base, capture_photos, record_video
+from camera_archive import arm_timer, sync_photos
 import serial
 
 HERE=Path(__file__).resolve().parent
@@ -35,6 +36,9 @@ class App:
         self.latest_video=None
         self.camera_job=None
         self.camera_abort=threading.Event()
+        self.offline_camera=False
+        self.offline_url=''
+        self.archive_syncing=False
         self.registry=SensorRegistry(HERE/'sensors.json')
         self.portal=None
         settings_path=HERE/'settings.json'
@@ -43,6 +47,11 @@ class App:
         model_path=os.environ.get('FOREST_SMOKE_CHECKPOINT') or settings.get('smoke_checkpoint')
         self.checkpoint=Path(model_path) if model_path else None
         self.camera_url=tk.StringVar(value=settings.get('camera_url',''))
+        self.camera_key=tk.StringVar(value=settings.get('camera_key',''))
+        self.timed_camera=tk.BooleanVar(value=False)
+        self.altitude=tk.StringVar(value='15')
+        self.hold_time=tk.StringVar(value='25')
+        self.camera_duration=tk.StringVar(value='180')
         root.title('Forest Monitor Ground–Air | Onboard field mission')
         root.geometry('1180x780')
         root.minsize(1000,720)
@@ -84,11 +93,22 @@ class App:
         self.capture_hold=tk.BooleanVar(value=False)
         ttk.Checkbutton(self.panel,text='At S1: hold 18 s, settle 3 s, capture 3 photos and a 5 s clip',
                         variable=self.capture_hold).pack(anchor='w',pady=3)
+        ttk.Checkbutton(self.panel,text='Offline SD timer: take a photo every 3 s during flight; sync after return',
+                        variable=self.timed_camera).pack(anchor='w',pady=3)
+        row=tk.Frame(self.panel,bg='#101e2c');row.pack(fill='x',pady=3)
+        for title,var,width in [('Altitude (m)',self.altitude,5),('S1 hold (s)',self.hold_time,5),
+                                ('Camera timer (s)',self.camera_duration,6)]:
+            tk.Label(row,text=title,bg='#101e2c',fg='white').pack(side='left',padx=3)
+            ttk.Entry(row,textvariable=var,width=width).pack(side='left',padx=3)
         camera_row=tk.Frame(self.panel,bg='#101e2c');camera_row.pack(fill='x',pady=3)
         tk.Label(camera_row,text='Camera HTTP address:',bg='#101e2c',fg='white').pack(side='left')
         ttk.Entry(camera_row,textvariable=self.camera_url,width=28).pack(side='left',padx=6)
         ttk.Button(camera_row,text='Save camera URL',command=self.save_camera_url).pack(side='left')
         ttk.Button(camera_row,text='Test photo',command=self.test_camera).pack(side='left',padx=6)
+        row=tk.Frame(self.panel,bg='#101e2c');row.pack(fill='x',pady=3)
+        tk.Label(row,text='Camera archive key:',bg='#101e2c',fg='white').pack(side='left')
+        ttk.Entry(row,textvariable=self.camera_key,width=27,show='*').pack(side='left',padx=6)
+        ttk.Button(row,text='Sync SD photos',command=self.sync_archive).pack(side='left')
         self.sensor_location=tk.StringVar()
         self.update_location()
         tk.Label(self.panel,textvariable=self.sensor_location,bg='#101e2c',fg='#8ed6e6',anchor='w').pack(fill='x',pady=3)
@@ -98,7 +118,7 @@ class App:
         tk.Label(self.panel,textvariable=self.phone_url,bg='#101e2c',fg='#8ed6e6',anchor='w',wraplength=670).pack(fill='x')
         self.home=tk.StringVar(value='Launch HOME: waiting for autopilot GPS/arming')
         tk.Label(self.panel,textvariable=self.home,bg='#101e2c',fg='#8ed6e6',anchor='w').pack(fill='x',pady=2)
-        self.label('Onboard AUTO: 8 m height; S1 + 3 m loop; max 100 m from launch; RTL lands at HOME.',10,'#ffd58a')
+        self.label('Onboard AUTO: selectable 8–30 m height; S1 + 3 m loop; max 100 m from launch; RTL lands at HOME.',10,'#ffd58a')
         self.label('SENSOR LOCATIONS — SITL offsets from launch, metres',10,'#8ed6e6')
         self.selections={}
         for key,(north,east) in SENSORS.items():
@@ -183,6 +203,17 @@ class App:
             if self.auto_s1.get():
                 self.auto_s1.set(False)  # One alert per explicit enable; no repeated launches.
                 if self.controller and not self.controller.simulation and self.connected:
+                    try:
+                        altitude=float(self.altitude.get());hold=int(self.hold_time.get());duration=int(self.camera_duration.get())
+                        if not (8<=altitude<=30 and 0<=hold<=30 and 10<=duration<=300):raise ValueError()
+                    except ValueError:
+                        self.log('Set altitude 8–30 m, S1 hold 0–30 s and camera timer 10–300 s.');return
+                    if self.timed_camera.get() and self.capture_hold.get():
+                        self.log('Choose either offline SD timer or live Wi-Fi capture.');return
+                    if self.timed_camera.get() and (not self.camera_url.get().strip() or not self.camera_key.get().strip()):
+                        self.log('Offline camera requires camera URL and archive key.');return
+                    self.offline_camera=self.timed_camera.get()
+                    self.offline_url=self.camera_url.get().strip()
                     camera_url=self.camera_url.get().strip() if self.capture_hold.get() else None
                     if camera_url:
                         try:camera_url=normalize_camera_base(camera_url)
@@ -196,7 +227,8 @@ class App:
                     self.camera_abort.clear()
                     self.controller.requests.put(('REAL_AUTO_S1',{
                         'target':(location['latitude'],location['longitude']),
-                        'hold_seconds':18 if camera_url else 0}))
+                        'hold_seconds':hold if self.offline_camera else (18 if camera_url else 0),
+                        'altitude_m':altitude}))
                     self.notify('dispatch','S1 motion alert: autonomous inspection requested')
                     self.log('S1: automatic mission requested; waiting for aircraft preflight checks.')
                 else:self.log('S1: automatic mission unavailable without real COM11 connection.')
@@ -247,9 +279,38 @@ class App:
             try:settings=json.loads(settings_path.read_text(encoding='utf-8')) if settings_path.exists() else {}
             except (OSError,ValueError):settings={}
             settings['camera_url']=url
+            settings['camera_key']=self.camera_key.get().strip()
             settings_path.write_text(json.dumps(settings),encoding='utf-8')
             self.log('Camera address saved for this laptop')
         except OSError as exc:self.log(f'Could not save camera address: {exc}')
+
+    def arm_offline_camera(self):
+        try:
+            arm_timer(self.offline_url,self.camera_key.get().strip(),int(self.camera_duration.get()),3)
+            self.events.put(('archive_status','Camera SD timer armed; photos will be stored during Wi-Fi loss'))
+        except Exception as exc:
+            self.events.put(('archive_status','Camera SD timer NOT armed: '+str(exc)))
+
+    def sync_archive(self):
+        if self.archive_syncing:return
+        self.archive_syncing=True
+        url=self.offline_url or self.camera_url.get().strip()
+        key=self.camera_key.get().strip()
+        threading.Thread(target=self.archive_worker,args=(url,key),daemon=True).start()
+
+    def archive_worker(self,url,key):
+        try:
+            # The camera may regain Wi-Fi only after landing. Do not alter the mission.
+            for attempt in range(24):
+                try:
+                    photos=sync_photos(url,key,HERE/'captures'/'camera_sd')
+                    self.events.put(('archive_photos',photos))
+                    return
+                except (OSError,TimeoutError) as exc:
+                    if attempt==23:raise exc
+                    time.sleep(5)
+        except Exception as exc:self.events.put(('archive_status','Camera SD sync unavailable: '+str(exc)))
+        finally:self.events.put(('archive_done',None))
 
     def test_camera(self):
         if self.busy or self.armed:
@@ -448,6 +509,11 @@ class App:
             elif kind=='camera_error':
                 self.notify('review_required','Camera capture incomplete; check the camera and Wi-Fi')
                 self.log(value)
+            elif kind=='archive_status':self.log(value)
+            elif kind=='archive_done':self.archive_syncing=False
+            elif kind=='archive_photos':
+                self.log(f'Camera SD sync: {len(value)} new photo(s); saved in captures/camera_sd')
+                for path in value:self.events.put(('media_uploaded',(path,'image/jpeg')))
             elif kind=='uploaded_photo_result':
                 from smoke_review import review_outcome
                 self.image_results.append(value)
@@ -473,6 +539,8 @@ class App:
                 elif value['event']=='real_mission_end':
                     self.camera_abort.set()
                     self.notify('mission',f"Mission ended: {value.get('result','unknown')}; verify aircraft status")
+                    if self.offline_camera and value.get('result')=='DISARMED_AFTER_RTL':self.sync_archive()
+                    self.offline_camera=False
             elif kind=='photo_results':
                 results,outcome=value
                 names=[Path(item['file']).name for item in results]
@@ -498,7 +566,10 @@ class App:
             elif kind=='flight':
                 self.armed=value['armed'];self.flight.set(f"Mode: {value['mode']} | Armed: {value['armed']} | Status: {value['status']}")
             elif kind=='busy':self.busy=value
-            elif kind=='stage':self.phase.set('Mission: '+value);self.log('Mission: '+value)
+            elif kind=='stage':
+                self.phase.set('Mission: '+value);self.log('Mission: '+value)
+                if value=='REAL MONITOR' and self.offline_camera:
+                    threading.Thread(target=self.arm_offline_camera,daemon=True).start()
             elif kind=='stopped':
                 self.camera_abort.set()
                 unknown=self.busy or self.armed
