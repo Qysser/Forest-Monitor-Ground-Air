@@ -1,4 +1,10 @@
-# Forest Guard desktop 1.3.0 — selectable visual decision policy
+# Forest Guard desktop 1.4.1 — opening animation and bounded observation list
+
+The opening animation uses the existing Forest Guard mark, lasts about two seconds, and can be replayed from Settings. It does not delay network or device initialization and is skipped when reduced motion is requested.
+
+The Observation archive panel shows the latest 10 visual records. Open archive retrieves older records from the existing SQLite database in groups of 10; it does not delete historical observations. The live state response now sends 10 visual records instead of 30.
+
+## Earlier visual decision policy
 
 The original E04 checkpoint, training evidence and weighted decision (5:3:1, threshold 0.35) are preserved. The new default is an exploratory D + Joint consensus policy: M02 is excluded from inference, each remaining classifier votes at 0.50, agreement yields smoke or no_smoke, disagreement yields uncertain. The displayed equal-weight mean is descriptive, not the decision rule. The original E04 policy remains selectable. Policy is saved locally and recorded for each result.
 
