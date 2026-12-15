@@ -1,13 +1,13 @@
 """Forest Guard desktop: environmental observations and local AI, one UI."""
 import subprocess, sys, csv
-import argparse, base64, hashlib, hmac, html, io, ipaddress, json, math, os, re, secrets, socket, socketserver, sqlite3, threading, time, uuid, webbrowser
-from urllib.request import build_opener, ProxyHandler, HTTPRedirectHandler
+import argparse, base64, hashlib, hmac, html, io, ipaddress, json, math, os, re, secrets, socket, socketserver, sqlite3, tempfile, threading, time, uuid, webbrowser
+from urllib.request import build_opener, ProxyHandler, HTTPRedirectHandler, Request
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone, timedelta
 from zoneinfo import ZoneInfo
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import urlsplit, parse_qs
+from urllib.parse import urlsplit, parse_qs, urlencode
 from weather_collector import initialize, refresh_for_event
 from sensor_registry import SensorRegistry
 
@@ -42,6 +42,101 @@ def visual_predict(path,policy):
                 vectors[gid]=model.avgpool(model.features(prepare(image).unsqueeze(0))).flatten(1)
             individual[name]=float(head(vectors[gid]).softmax(1)[0,classes.index('smoke')])
     return consensus_decision(individual)
+
+
+# Camera PSRAM transport lives here so the installed launcher can update it.
+from PIL import Image
+
+_PSRAM_NAME = re.compile(r"FG_[0-9]{4}\.jpg\Z")
+
+
+class _PsramNoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+_PSRAM_OPENER = build_opener(ProxyHandler({}), _PsramNoRedirect())
+
+
+def _psram_archive_base(address):
+    from camera_capture import camera_urls
+
+    address = str(address).strip()
+    if "://" not in address:
+        address = "http://" + address
+    capture, _ = camera_urls(address)
+    ip = ipaddress.ip_address(urlsplit(capture).hostname)
+    if ip.version != 4 or not ip.is_private or ip.is_loopback or ip.is_link_local:
+        raise ValueError("Enter the camera's private LAN IPv4 address")
+    return f"http://{ip}:82"
+
+
+def _psram_request(base, key, path, *, method="GET", limit=5_000_000):
+    if not key or key == "CHANGE_THIS_LOCAL_KEY":
+        raise ValueError("Enter the private camera archive key")
+    req = Request(base + path, method=method, headers={"X-Camera-Key": key})
+    with _PSRAM_OPENER.open(req, timeout=8) as response:
+        data = response.read(limit + 1)
+        if response.status != 200:
+            raise ValueError("Camera did not acknowledge the _psram_request")
+        if path.startswith("/photo?") and response.headers.get_content_type() != "image/jpeg":
+            raise ValueError("Camera did not return a JPEG")
+    if len(data) > limit:
+        raise ValueError("Camera response is too large")
+    return data
+
+
+def _psram_arm_timer(address, key, duration=120, interval=10):
+    if not (10 <= duration <= 300 and 1 <= interval <= 10):
+        raise ValueError("Timer must use 10–300 seconds and 1–10 seconds between photos")
+    return _psram_request(_psram_archive_base(address), key,
+                   "/arm?" + urlencode({"duration": duration, "interval": interval}),
+                   method="POST", limit=1024)
+
+
+def _psram_sync_photos(address, key, destination, on_saved=None):
+    """Stop capture and ACK each JPEG only after a validated local copy exists."""
+    base = _psram_archive_base(address)
+    if _psram_request(base, key, "/storage", limit=100).strip() != b"PSRAM_VOLATILE":
+        raise ValueError("This camera is not running the PSRAM archive firmware")
+    _psram_request(base, key, "/stop", method="POST", limit=1024)
+    names = _psram_request(base, key, "/files", limit=12000).decode("ascii").splitlines()
+    if len(names) > 100 or len(names) != len(set(names)) or any(not _PSRAM_NAME.fullmatch(n) for n in names):
+        raise ValueError("Invalid image list from camera")
+    destination = Path(destination)
+    destination.mkdir(parents=True, exist_ok=True)
+    saved = []
+    for name in names:
+        data = _psram_request(base, key, "/photo?" + urlencode({"name": name}))
+        if not data.startswith(b"\xff\xd8") or not data.endswith(b"\xff\xd9"):
+            raise ValueError("Incomplete JPEG from camera: " + name)
+        with Image.open(io.BytesIO(data)) as image:
+            image.verify()
+        path = destination / name
+        if path.exists() and path.read_bytes() != data:
+            path = destination / f"{path.stem}_{hashlib.sha256(data).hexdigest()[:16]}.jpg"
+        if path.exists() and path.read_bytes() != data:
+            raise ValueError("Local photo filename collision: " + str(path))
+        if not path.exists():
+            temporary = None
+            try:
+                with tempfile.NamedTemporaryFile(dir=destination, suffix=".partial", delete=False) as file:
+                    temporary = Path(file.name)
+                    file.write(data)
+                    file.flush()
+                    os.fsync(file.fileno())
+                temporary.replace(path)
+            finally:
+                if temporary is not None:
+                    temporary.unlink(missing_ok=True)
+        with Image.open(path) as image:
+            image.verify()
+        if on_saved is not None:
+            on_saved(path)
+        saved.append(path)
+        _psram_request(base, key, "/ack?" + urlencode({"name": name}), method="POST", limit=1024)
+    return saved
+
 
 class State:
     def __init__(self, folder=DATA, fetch=refresh_for_event):
@@ -305,13 +400,11 @@ class State:
         except Exception:
             self.camera_status='Unavailable / stale';raise
     def camera_psram_arm(self,d):
-        from camera_psram import arm_timer
         duration=int(d.get('duration',120));interval=int(d.get('interval',10))
-        arm_timer(d['url'],d['key'],duration,interval)
+        _psram_arm_timer(d['url'],d['key'],duration,interval)
         self.event('camera_psram_armed','',f'{duration} seconds, {interval} second interval')
         return {'status':'armed','duration':duration,'interval':interval}
     def camera_psram_sync(self,d):
-        from camera_psram import sync_photos
         if not self.camera_sync_lock.acquire(blocking=False):raise ValueError('Camera sync already in progress')
         imported=[];previous=[]
         try:
@@ -328,7 +421,7 @@ class State:
                 with self.connect() as db:
                     db.execute('INSERT INTO camera_psram_imports VALUES(?,?,?)',(relative,result['id'],digest))
                 imported.append({'file':path.name,'id':result['id'],'status':result['status']})
-            files=sync_photos(d['url'],d['key'],self.folder/'captures'/'psram',on_saved=register)
+            files=_psram_sync_photos(d['url'],d['key'],self.folder/'captures'/'psram',on_saved=register)
             self.event('camera_psram_synced','',f'{len(files)} transferred, {len(imported)} newly archived')
             return {'transferred':len(files),'imported':imported,'previously_archived':previous,
                     'folder':str((self.folder/'captures'/'psram').resolve()),
