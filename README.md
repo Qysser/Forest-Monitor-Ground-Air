@@ -55,7 +55,6 @@ Development is tracked in the [phone locations, camera and wireless sensor branc
 | Before 6 Dec 2026 | PIR alert, autonomous inspection route and return in two outdoor missions | Initial field trials | Preserved `main` field-trial code |
 | 6 Dec 2026 | Independent S1 ESP32/PIR sends `MOTION` and `CLEAR` by Wi-Fi to laptop | Bench-verified; receiver does not command aircraft | [Wireless sensor test branch](https://github.com/Qysser/Forest-Monitor-Ground-Air/tree/feature/mobile-sensors-smoke-review/sensor_wifi_test) |
 | 6 Dec 2026 | Phone sensor registration, camera media capture and smoke review | Development candidate; field validation pending | [Draft pull request #1](https://github.com/Qysser/Forest-Monitor-Ground-Air/pull/1) |
-
 | 15 Dec 2026 | Camera PSRAM buffering explored as a contingency when microSD is unavailable | Desktop adapter tests pass; physical camera capacity and flight use unverified | [Separate side project](https://github.com/Qysser/Side-Projects/tree/main/ForestGuard-Camera-PSRAM) |
 
 **Wireless test detail:** An S1 ESP32/PIR node powered independently of the laptop connected to a 2.4 GHz phone hotspot and sent repeated `MOTION` and `CLEAR` events to the standalone Python receiver over Wi-Fi. The receiver acknowledged events and suppressed a duplicate. This standalone receiver only logs sensor events; it does not command the aircraft.
