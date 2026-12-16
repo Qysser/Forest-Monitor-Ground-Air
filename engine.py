@@ -90,10 +90,10 @@ class Controller(threading.Thread):
             round(target[0]*1e7),round(target[1]*1e7),5.0,
             0,0,0,0,0,0,0,0)
 
-    def real_start(self, now, target=None, hold_seconds=0):
+    def real_start(self, now, target=None, hold_seconds=0, altitude_m=8.0):
         if self.field is not None:
             self.airborne_notified=False
-            return self.field.start(now,target,hold_seconds)
+            return self.field.start(now,target,hold_seconds,altitude_m)
         if self.simulation or self.real_stage!='IDLE' or self.active or self.armed:
             self.log('Automatic S1 mission refused: mission active or vehicle armed.')
             return
@@ -467,7 +467,7 @@ class Controller(threading.Thread):
                     elif action=='REAL_RTL': self.real_rtl(now)
                     elif action=='REAL_AUTO_S1':
                         if isinstance(payload,dict):
-                            self.real_start(now,payload.get('target'),payload.get('hold_seconds',0))
+                            self.real_start(now,payload.get('target'),payload.get('hold_seconds',0),payload.get('altitude_m',8.0))
                         else:self.real_start(now,payload)
                     elif action=='LAND' and self.simulation and self.verified and self.armed: self.land('Operator requested early landing')
                     elif action=='STOP':

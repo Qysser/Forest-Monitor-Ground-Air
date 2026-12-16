@@ -22,13 +22,15 @@ def loop_points(center=S1):
             for n,e in ((3,0),(3,3),(-3,3),(-3,-3),(3,-3),(3,0))]
 
 
-def build_plan(origin, target=S1, hold_seconds=0):
+def build_plan(origin, target=S1, hold_seconds=0, altitude_m=TAKEOFF_M):
     """ArduPilot reserves seq 0 for HOME; first executable item is TAKEOFF at seq 1."""
     if not 0 <= hold_seconds <= 30:
         raise ValueError('Hold must be between 0 and 30 seconds')
-    return [('HOME', origin, 0.0), ('TAKEOFF', origin, TAKEOFF_M),
-            ('WAYPOINT', target, TAKEOFF_M)] + ([('HOLD', target, TAKEOFF_M)] if hold_seconds else []) + [
-        ('WAYPOINT', point, TAKEOFF_M) for point in loop_points(target)
+    if not math.isfinite(altitude_m) or not 8 <= altitude_m <= 30:
+        raise ValueError('Mission altitude must be 8–30 m')
+    return [('HOME', origin, 0.0), ('TAKEOFF', origin, altitude_m),
+            ('WAYPOINT', target, altitude_m)] + ([('HOLD', target, altitude_m)] if hold_seconds else []) + [
+        ('WAYPOINT', point, altitude_m) for point in loop_points(target)
     ] + [('RTL', (0.0,0.0), 0.0)]
 
 
@@ -41,6 +43,7 @@ class FieldMission:
         self.origin = None
         self.target = S1
         self.hold_seconds = 0
+        self.altitude_m = TAKEOFF_M
         self.arm_time = 0.0
         self.current_seq = -1
         self.upload_last = -1
@@ -75,7 +78,7 @@ class FieldMission:
         self.o.emit('busy',False)
         self.transition('IDLE',now)
 
-    def start(self, now, target=None, hold_seconds=0):
+    def start(self, now, target=None, hold_seconds=0, altitude_m=TAKEOFF_M):
         o=self.o
         if now<self.ground_cancel_until:
             o.log('Field mission refused: wait for earlier arming cancellation to settle.');return
@@ -109,10 +112,12 @@ class FieldMission:
         self.origin=tuple(o.global_pos)
         self.target=tuple(target) if target is not None else S1
         self.hold_seconds=hold_seconds
+        self.altitude_m=altitude_m
         if (len(self.target)!=2 or not all(math.isfinite(v) for v in self.target)
                 or not -90<=self.target[0]<=90 or not -180<=self.target[1]<=180):
             o.log('Field mission refused: invalid registered sensor location.');return
-        self.items=build_plan(self.origin,self.target,hold_seconds)
+        try:self.items=build_plan(self.origin,self.target,hold_seconds,altitude_m)
+        except ValueError as exc:o.log('Field mission refused: '+str(exc));return
         longest=max(distance_m(self.origin,point) for kind,point,_ in self.items if kind!='RTL')
         if longest>MAX_DISTANCE_M:
             o.log(f'Field mission refused: farthest point {longest:.1f} m from launch (limit 100 m).');return
