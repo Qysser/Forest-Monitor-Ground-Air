@@ -34,3 +34,32 @@ These are ten chat-provided preview images, converted to WebP by the chat attach
 ![Camera preview 63756.webp](./63756.webp)
 
 ![Camera preview 63757.webp](./63757.webp)
+
+
+## Additional numbered camera exports (12 images)
+
+The operator subsequently attached twelve images labelled FG_0000 through FG_0011. These uploads are WebP chat previews (320 × 240 pixels), **not the original JPEG bytes** and do not contain verified image timestamps or GPS coordinates. Preserve this distinction when assessing image quality or timing. Their naming order reflects camera file IDs, not independently verified flight phase.
+
+![Numbered camera preview FG_0000.webp](./named-photo-previews/FG_0000.webp)
+
+![Numbered camera preview FG_0001.webp](./named-photo-previews/FG_0001.webp)
+
+![Numbered camera preview FG_0002.webp](./named-photo-previews/FG_0002.webp)
+
+![Numbered camera preview FG_0003.webp](./named-photo-previews/FG_0003.webp)
+
+![Numbered camera preview FG_0004.webp](./named-photo-previews/FG_0004.webp)
+
+![Numbered camera preview FG_0005.webp](./named-photo-previews/FG_0005.webp)
+
+![Numbered camera preview FG_0006.webp](./named-photo-previews/FG_0006.webp)
+
+![Numbered camera preview FG_0007.webp](./named-photo-previews/FG_0007.webp)
+
+![Numbered camera preview FG_0008.webp](./named-photo-previews/FG_0008.webp)
+
+![Numbered camera preview FG_0009.webp](./named-photo-previews/FG_0009.webp)
+
+![Numbered camera preview FG_0010.webp](./named-photo-previews/FG_0010.webp)
+
+![Numbered camera preview FG_0011.webp](./named-photo-previews/FG_0011.webp)
