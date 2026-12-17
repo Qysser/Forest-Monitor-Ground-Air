@@ -4,7 +4,7 @@ MobileNetV3-Small research, model validation, course report/presentation and app
 
 **Status key:** `[ ]` pending; `[x]` completed only after verification. Each item records its addition date, completion date and evidence. A blank completion date means the work has not been verified as complete. These files are working notes on a separate branch, not public project presentation pages.
 
-## 5. Visual smoke AI research and evaluation
+## Visual smoke AI research and evaluation
 
 - [ ] Maintain [the AI research repository](https://github.com/Qysser/UAV-Forest-Smoke-Classification) as the source for datasets, training lineage, model packages, evaluation and claims. Do not report pooled exploratory E04 or D + Joint scores as independent field accuracy.  
   _Added: 2026-12-17 · Completed: — · Evidence: —_
@@ -21,7 +21,7 @@ MobileNetV3-Small research, model validation, course report/presentation and app
 - [ ] Later: assess secondary verification of negative image decisions with independent environmental evidence; onboard/edge inference only after hardware, memory, latency and energy measurements.  
   _Added: 2026-12-17 · Completed: — · Evidence: —_
 
-## 8. Smart Vehicle Systems: AI Foundations — coursework
+## Smart Vehicle Systems: AI Foundations — coursework
 
 - [x] Confirmed Professor Căleanu accepted the “smoke from UAV” topic under the embedded section (prior correspondence).  
   _Recorded as complete by: 2026-12-17 · Exact completion date: verify against linked evidence_
