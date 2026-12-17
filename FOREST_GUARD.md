@@ -4,7 +4,7 @@ Physical ground–air system, flight reliability, sensor network, integrated des
 
 **Status key:** `[ ]` pending; `[x]` completed only after verification. Each item records its addition date, completion date and evidence. A blank completion date means the work has not been verified as complete. These files are working notes on a separate branch, not public project presentation pages.
 
-## 1. Flight, return and evidence — current priorities
+## Flight, return and evidence — current priorities
 
 - [ ] Link the available onboard DataFlash logs, actual mission readback, HOME/takeoff/landing positions, GPS/compass status and RTL parameters for each reported sortie, with versions and timestamps. Issue #5 previously had a log-collection checkbox marked complete; no files or analysis are linked in that issue yet. Preserve any obtained logs and distinguish collection from analysis.  
   _Added: 2026-12-17 · Completed: — · Evidence: —_
@@ -23,7 +23,7 @@ Physical ground–air system, flight reliability, sensor network, integrated des
 - [ ] Evaluate shorter hold/orbit duration only after image usefulness, actual position and battery consumption are measured.  
   _Added: 2026-12-17 · Completed: — · Evidence: —_
 
-## 3. Ground sensing, communications and safety of interpretation
+## Ground sensing, communications and safety of interpretation
 
 - [ ] Keep S1's PIR message labelled **motion**, not wildfire detection. Document the physical sensor position, manually registered coordinates and source of each location.  
   _Added: 2026-12-17 · Completed: — · Evidence: —_
@@ -38,7 +38,7 @@ Physical ground–air system, flight reliability, sensor network, integrated des
 - [ ] Later: evaluate an airborne environmental payload, including weight, propwash, calibration and flight endurance. Photoelectric/infrared obstacle-sensing ideas require a separate suitability and safety assessment.  
   _Added: 2026-12-17 · Completed: — · Evidence: —_
 
-## 4. Unified Forest Guard desktop and data
+## Unified Forest Guard desktop and data
 
 - [ ] Keep one integrated application with Control and Intelligence views, clearly separate sensor, aircraft, camera and internet/weather connection states.  
   _Added: 2026-12-17 · Completed: — · Evidence: —_
@@ -61,7 +61,7 @@ Physical ground–air system, flight reliability, sensor network, integrated des
 - [ ] Update distribution and branch documentation with each tested release. Keep private credentials, archive keys, local coordinates where sensitive, runtime logs and original image metadata under appropriate access controls.  
   _Added: 2026-12-17 · Completed: — · Evidence: —_
 
-## 7. Later system research and side projects
+## Later system research and side projects
 
 - [ ] Periodic patrols in addition to sensor-triggered missions, with weather, readiness and battery-return reserve constraints evaluated against recorded flights.  
   _Added: 2026-12-17 · Completed: — · Evidence: —_
