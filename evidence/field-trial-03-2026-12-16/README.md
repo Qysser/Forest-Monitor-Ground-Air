@@ -1,93 +1,67 @@
 # Forest Guard — field trial 03 (16 December 2026)
 
-**Operator:** Abdul Mohaimen Raad · **Site:** an outdoor stadium · **Status:** two successful sorties reported by the operator; supporting flight and original-image logs still to be reconciled.
+**Operator:** Abdul Mohaimen Raad · **Location:** outdoor stadium · **Record type:** field experiment archive.
 
-This page records what was attempted, what was observed, what the supplied evidence supports, and what remains unverified. “Trial 03” is the provisional label used by the operator; the numbering of earlier trials has not been independently reconciled. The first ten images and the later twelve numbered images are chat-provided WebP previews, not original camera JPEGs. They must not be used to assert a capture time, flight phase, GPS position, or image quality at the original resolution.
+The operator reported **two completed autonomous sorties**: departure, travel toward the selected observation area, a hold/orbit, return and landing. A powered ESP32-CAM held photographs temporarily in PSRAM, and the operator later imported photos manually to the laptop. The attached images show aerial views of the stadium and nearby ground. “Trial 03” is the provisional name used for this record; the numbering of earlier trials has not been independently reconciled.
 
-## Research idea and test objective
+This archive describes the system, the sequence reported and the evidence supplied. It distinguishes direct observations from inferences. The ten initial uploads and twelve later numbered images are **chat-produced WebP previews**, not the original ESP32-CAM JPEG files. A preview has no verified capture time, GPS coordinates or assignment to one of the two sorties.
 
-Forest Guard links a registered ground observation to an aircraft inspection of that location. In the intended system, a ground sensor reports an event, the desktop station selects its registered coordinates, an ArduPilot mission visits the area and returns, and a camera provides visual evidence for later review and smoke assessment. The current S1 sensor is **PIR motion**, a repeatable demonstration trigger; it does **not** detect fire. The objective of this field trial was to observe the physical inspection/return sequence and recover photographs despite loss of camera Wi-Fi during flight. It was not a wildfire-detection accuracy test.
+## Purpose and experimental configuration
 
-The preserved [initial field-trial implementation on `main`](https://github.com/Qysser/Forest-Monitor-Ground-Air) and the [later integrated desktop 1.4.5 candidate](https://github.com/Qysser/Forest-Monitor-Ground-Air/blob/integration/forest-guard-desktop/desktop/distribution/README.md) are distinct code lines. The latter documents a one-alert S1 mission with takeoff, optional hold, six local inspection points and RTL, plus an independent camera timer. The exact build, settings and onboard mission used in each of the two reported sorties still require log/mission-file confirmation.
+Forest Guard is an academic ground–air monitoring prototype. A registered ground event can trigger an ArduPilot inspection mission to a selected location, while an onboard camera provides images for subsequent review. The S1 ground sensor used in the project is a **PIR motion detector**, not a fire or smoke sensor. This stadium experiment assessed the physical inspection/return sequence and whether photographs could be recovered after camera Wi-Fi interruption. It did not test wildfire detection accuracy.
 
-## System map
+The [preserved original field-trial code on `main`](https://github.com/Qysser/Forest-Monitor-Ground-Air) and the [later integrated desktop 1.4.5 candidate](https://github.com/Qysser/Forest-Monitor-Ground-Air/blob/integration/forest-guard-desktop/desktop/distribution/README.md) are separate code lines. The integrated candidate documents a one-alert S1 mission containing takeoff, optional hold, six local inspection points and RTL, plus a separate camera timer. The exact build, settings and onboard mission used during each reported sortie are not established by the material in this archive.
+
+### Configuration map
 
 ```mermaid
 flowchart TD
-    S["Registered S1 · PIR event"] --> G["Desktop · safety checks and mission upload"]
-    G --> M["Autopilot · takeoff, S1, inspection, RTL"]
-    G --> T["ESP32-CAM · separate timed capture"]
-    T --> P["Volatile PSRAM JPEG buffer"]
-    M --> L["Return and landing · operator observed"]
-    P --> Y["Manual photo sync to laptop · observed"]
-    L -.-> R["Automatic sync after verified landing · planned"]
-    R -.-> Y
-    Y --> V["Image review and event record"]
-    V -.-> A["Validated smoke + environmental assessment · future"]
+    S["Registered S1 · PIR motion input"] --> D["Desktop · event and mission interface"]
+    D --> F["Autopilot · S1 inspection and RTL"]
+    D --> C["ESP32-CAM · independent timer"]
+    C --> P["Temporary JPEG buffer · PSRAM"]
+    F --> L["Return and landing · operator observed"]
+    P --> M["Photo import · manually requested"]
+    M --> V["Laptop photo review"]
 ```
 
-Solid arrows describe the documented architecture or operator-observed steps, **not** a timestamp-verified causal trace of this trial. Dashed arrows are the next integration goals. The camera has no arrival signal or data line from the flight controller; its timer cannot identify S1 by itself. Ground telemetry and camera Wi-Fi are separate links.
+The map identifies components and the documented workflow. It is not a timestamp-verified causal trace of either sortie. The camera has no direct flight-controller arrival input; camera Wi-Fi and aircraft telemetry use different links.
 
-## Preparation and chronological account
+## Sequence and evidence
 
-1. **Storage obstacle:** On the user's AI Thinker ESP32-CAM, SD-only mounting failed in both SD_MMC and SPI trials; SDMMC reported `sdmmc_init_ocr: send_op_cond (1) returned 0x107`. The card was readable on a computer. The exact board/card/power/interface cause was not established; no claim that the card itself is defective follows.
-2. **Contingency:** The separate [PSRAM camera project](https://github.com/Qysser/Side-Projects/tree/main/ForestGuard-Camera-PSRAM) was used to buffer JPEGs temporarily while the camera remains powered. A bench log showed 4,194,304 bytes of PSRAM and a 2,282,728-byte image-storage limit. Earlier high-resolution bench frames were roughly 139–152 KB. These numbers do not establish the size of the original flight JPEGs.
-3. **Camera/network setup:** The camera joined the local hotspot and its archive route used a private key. The key is intentionally absent from this public record. The desktop 1.4.5 candidate can start the timer and import/acknowledge stored photos. An earlier attempted mission stopped **before arming** when the timer start returned HTTP 409 Conflict; this refusal must not be confused with the later reported completed sorties. The cause of the conflict has not been proved.
-4. **Flight observation:** The operator reports two outdoor autonomous sequences: departure, travel toward the selected observation area, a hold/orbit, return and landing. The orbit was visibly effective but took longer than desired. Both landings appeared displaced from the takeoff point. Aircraft-to-laptop telemetry disconnected intermittently; one visible application message reported that aircraft heartbeat was lost or the onboard mission outcome was unknown.
-5. **Images after return:** The operator recovered and shared photographs, but had to request the photo import manually. Ten initial previews and twelve later numbered previews `FG_0000`–`FG_0011` were supplied. They show the stadium, track, surroundings and ground, including aerial viewpoints. The two sets may overlap; they are **not** evidence of 22 distinct original captures. No original JPEG headers, capture timestamps, GPS tags, or one-to-one assignment to the two sorties have been verified.
+1. **SD-card interface:** Prior SD-only tests on the AI Thinker ESP32-CAM failed to mount the card in both SD_MMC and SPI modes. SDMMC reported `sdmmc_init_ocr: send_op_cond (1) returned 0x107`. The card was readable on a computer. This identifies a board-side/interface problem in that test, without establishing the exact cause or proving that the card itself is faulty.
+2. **Temporary image storage:** The separate [PSRAM camera experiment](https://github.com/Qysser/Side-Projects/tree/main/ForestGuard-Camera-PSRAM) buffered JPEGs while the camera remained powered. A bench log reported 4,194,304 bytes of PSRAM and a 2,282,728-byte image-storage budget. Earlier high-resolution bench images were about 139–152 KB. These measurements do not identify the size of original photographs from the stadium.
+3. **A separate aborted attempt:** Before the completed sorties reported here, an attempted mission stopped before arming because the camera timer returned HTTP 409 Conflict. The exact active camera state behind that response was not established. The refusal must not be interpreted as a failed flight of either completed sortie.
+4. **Outdoor flights:** The operator observed two takeoff–inspection–return–landing sequences at the stadium. The hold/orbit provided changing viewpoints but felt longer than intended. Both landings appeared displaced from the takeoff point. Aircraft-to-laptop telemetry was lost intermittently, and the interface displayed a lost-heartbeat/unknown-outcome message during the field activity. No onboard log is attached here to measure the link gaps, flight path or landing displacement.
+5. **Photos after return:** The operator manually requested an import and supplied ten initial previews plus twelve numbered camera previews, `FG_0000`–`FG_0011`. The images depict stadium seating, field, running track, surroundings and ground, including aerial viewpoints. The two preview sets may overlap; they do not establish 22 distinct original captures. Nor do the available files establish exactly when, where, or on which sortie each original frame was taken.
 
-## Results and evidence boundaries
+## Observed results
 
-| Question | Observed result | Remaining evidence needed |
+| Aspect | Result in this record | Interpretation limit |
 | --- | --- | --- |
-| Did the aircraft inspect and return? | Operator reports two completed takeoff → observation/hold-orbit → RTL → landing sorties. | Onboard DataFlash logs, mission readback, times, path and disarm state for each sortie. |
-| Did the camera obtain images? | Twelve named camera previews plus ten earlier previews were shared after the field work. | Original JPEGs, camera serial counter, file dimensions/sizes, capture attempts and any failed frames. |
-| Were photographs taken at S1? | Some previews are visibly aerial; precise phase is unknown. | Synchronized camera and autopilot times, estimated arrival and image order. |
-| Did the photographs sync automatically? | The operator used manual sync. | Desktop sync/HTTP trace, Wi-Fi reconnection and archive ACK sequence. |
-| Was the landing accurate? | Offset from the takeoff point was observed twice. | Logged HOME, GPS/compass quality, RTL parameters and landing coordinates. |
-| Was the aircraft telemetry stable? | Repeated laptop disconnects were reported. The desktop currently treats a heartbeat gap over 5 s as link loss. | Heartbeat/COM/radio/power trace and correlation with onboard flight logs. |
-| Did the system detect a fire? | No fire or smoke confirmation was tested in this stadium trial. | Separate labelled data, independently evaluated model and an end-to-end event record. |
+| Aircraft flight | Two completed inspection-and-return sorties reported by the operator. | The archive lacks both onboard logs and a verified point-by-point track. |
+| Inspection movement | Hold/orbit worked visibly and appeared long. | Exact dwell time, route and energy cost were not measured here. |
+| Return and landing | Return and landing observed; offset from launch noticed twice. | Displacement and causes cannot be quantified from the previews. |
+| Camera output | Ten first previews and twelve later numbered previews shared. | WebP derivatives may overlap and are not original JPEG evidence of resolution or capture time. |
+| Camera-to-laptop transfer | Manual import after return provided photographs. | Automatic postflight import was not established in the observed sequence. |
+| Ground telemetry | Intermittent laptop connection loss reported. | A laptop heartbeat gap does not by itself establish an onboard flight outcome. |
+| Wildfire assessment | No fire or smoke-labelled test performed. | The images do not establish detection accuracy or a fire alert. |
 
-### Why the photo count was limited
+## Technical interpretation of the observations
 
-The desktop timer defaults to **120 s** with a **10 s** interval, giving up to **12 capture attempts** if it begins promptly and each attempt succeeds. At earlier 139–152 KB high-resolution bench sizes, the logged 2,282,728-byte image budget suggests roughly 15 such photos might fit, leaving little margin; actual count depends on JPEG size and memory used by camera/Wi-Fi. The observed twelve numbered previews do **not** prove that PSRAM filled. A power reset before acknowledged transfer would erase the volatile archive.
+**Photo count and capacity.** Desktop 1.4.5 documents a 120-second default capture period and a 10-second interval, producing up to twelve attempts. That setting is consistent with the number of named previews, but the original timer state, attempt log and JPEG sizes were not preserved in this archive. Bench images of roughly 139–152 KB suggest that about fifteen images of that size could occupy the logged 2,282,728-byte image budget; actual flight-frame size and free memory may differ. The previews do not show that the PSRAM was full. A camera reset or loss of power before transfer erases its untransferred PSRAM images.
 
-### Image clarity and settings
+**Image clarity.** The camera firmware's setup sequence forces QVGA after initialization. This explains why a resolution adjusted temporarily can return to a small setting after power cycling. The twelve numbered chat previews are 320 × 240 WebP derivatives, so their apparent blur or size cannot quantify the original JPEG resolution. Exposure, motion, vibration and lens orientation cannot be isolated from the material available here.
 
-The current camera setup forces **QVGA** after initialization, so changing resolution temporarily does not persist across power cycles. The supplied numbered chat previews are 320 × 240 WebP derivatives; their blur and dimensions cannot by themselves quantify the original JPEG quality. Check saved firmware resolution/JPEG quality, actual JPEG dimensions, light/exposure, camera orientation, vibration and motion blur before drawing a conclusion.
+**Connection and landing.** The desktop implementation treats a MAVLink heartbeat gap exceeding five seconds as link loss and closes its session. The observed field disconnects could involve radio, USB/COM, power or application behaviour; this record does not discriminate among them. Likewise, an offset landing could relate to HOME position, GPS/compass state, RTL configuration or other conditions; no cause is assigned without onboard data. The observed return and landing are operator reports independent of the laptop's temporary unknown state.
 
-## Problems, priorities and verification plan
+**Transfer.** Manual photo import worked sufficiently for the operator to provide previews. The automatic sync path was not observed completing without intervention. This distinction matters because the camera's archive is volatile while the aircraft is away from Wi-Fi.
 
-### P0 — before treating another flight as validated
+## Supplied image gallery
 
-- [ ] Preserve the **original** JPEGs and aircraft DataFlash logs, mission/parameter exports, desktop event and heartbeat/COM trace, camera serial log, and exact app/firmware versions. Keep the two sorties separate.
-- [ ] Investigate the two landing offsets using recorded HOME, takeoff/landing coordinates, GPS fix/compass condition and RTL configuration **before changing flight parameters**.
-- [ ] Identify whether repeated >5 s heartbeat gaps originate in the radio, USB/COM, power or application. Restore a truthful reconnecting/last-known state; link loss must not be interpreted as mission completion or failure.
-- [ ] Reproduce the camera HTTP 409 timer conflict on the ground, determine whether a prior active timer/session or other state caused it, and verify an abort before arming on a failed camera setup.
-- [ ] Ground-test capture across Wi-Fi loss/reconnection, a full import, file validation, partial-transfer retry and ACK while keeping camera power on.
+### First ten previews
 
-### P1 — improve the next complete field record
-
-- [ ] Estimate target arrival from route distance, planned speed, takeoff/climb and an adjustable lead; start timed images shortly **before** arrival. Measure prediction error against real flight and camera logs. This is an estimate, not a flight-controller trigger.
-- [ ] Save and reapply resolution and JPEG quality; log actual dimensions, size, remaining capacity and failed capture attempts after every power-up.
-- [ ] Replace the fixed count with a capacity-aware schedule that reserves PSRAM for camera/Wi-Fi, records when it stops, and offers capture intervals/duration appropriate to approach, target and return.
-- [ ] After **verified** landing/disarm and camera Wi-Fi return, retry automatic sync, show transfer status, avoid duplicate imports, and ACK only after validated local storage. Offer manual recovery when landing state cannot be confirmed.
-- [ ] Join event ID, mission ID, photo ID, actual/estimated capture time and provenance in a durable experiment record. Do not assign S1/weather coordinates to images without location evidence.
-
-### P2 — research and later integration
-
-- [ ] Measure orbit duration, flight energy and useful-image yield; test a shorter pattern only after the current mission and landing behaviour are understood.
-- [ ] Evaluate smoke analysis on independently labelled images, with false alarms and missed smoke explicitly reported; the present stadium previews are not a wildfire test.
-- [ ] Consider SD or another durable store if longer missions require more images. The board-side SD failure remains unresolved. A future flight-controller camera-trigger wire would need electrical and bench verification before use.
-- [ ] Test multiple wildfire-relevant ground measurements and periodic survey logic as separate research phases.
-
-For controlled future trials, record S1 event time, mission accepted, first airborne state, first entry into a defined target radius, each original image ID, return/land/disarm, sync start/completion, battery current/consumption, and pilot interventions. Repeat the same configuration enough times to report distributions rather than converting two sorties into a reliability percentage.
-
-## Supplied preview gallery
-
-### First ten chat previews
-
-The numerical names below are chat attachment names, **not a verified chronology**:
+The numerical names are chat attachment names, **not a verified chronology**:
 
 ![Initial chat preview 63748](./63748.webp)
 
@@ -111,7 +85,7 @@ The numerical names below are chat attachment names, **not a verified chronology
 
 ### Twelve numbered camera previews
 
-These filenames reflect camera IDs as supplied through chat. The WebP files are previews, not the original ESP32-CAM JPEG bytes:
+These filenames reflect the camera IDs as supplied through chat. Each displayed WebP is a preview, not the original ESP32-CAM JPEG:
 
 ![Numbered camera preview FG_0000](./named-photo-previews/FG_0000.webp)
 
@@ -137,9 +111,8 @@ These filenames reflect camera IDs as supplied through chat. The WebP files are 
 
 ![Numbered camera preview FG_0011](./named-photo-previews/FG_0011.webp)
 
-## Related records
+## Source context
 
-- [Issue #5: tracking and follow-up](https://github.com/Qysser/Forest-Monitor-Ground-Air/issues/5)
-- [Desktop integration backlog #2](https://github.com/Qysser/Forest-Monitor-Ground-Air/issues/2)
-- [Integrated desktop release notes](https://github.com/Qysser/Forest-Monitor-Ground-Air/blob/integration/forest-guard-desktop/desktop/distribution/README.md)
-- [PSRAM contingency code](https://github.com/Qysser/Side-Projects/tree/main/ForestGuard-Camera-PSRAM)
+- [Archived field-trial summary, issue #5](https://github.com/Qysser/Forest-Monitor-Ground-Air/issues/5)
+- [Integrated desktop release description](https://github.com/Qysser/Forest-Monitor-Ground-Air/blob/integration/forest-guard-desktop/desktop/distribution/README.md)
+- [PSRAM contingency project](https://github.com/Qysser/Side-Projects/tree/main/ForestGuard-Camera-PSRAM)
