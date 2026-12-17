@@ -8,7 +8,7 @@ This repository preserves the **Forest_Monitor_Field_Trial** version of the grou
 
 ## Latest field evidence — 16 December 2026
 
-The operator reports **two completed outdoor autonomous inspection and return sorties** at a stadium, provisionally recorded as **field trial 03**. A separate ESP32-CAM PSRAM fallback produced images that were recovered after the trial, with manual photo sync. The [full illustrated field-trial report](https://github.com/Qysser/Forest-Monitor-Ground-Air/blob/evidence/field-trial-03-2026-12-16/evidence/field-trial-03-2026-12-16/README.md) includes the system map, sequence, 10 initial chat previews, 12 numbered camera previews, issues, evidence limitations and next measurements. The [open follow-up issue #5](https://github.com/Qysser/Forest-Monitor-Ground-Air/issues/5) tracks landing offset, heartbeat gaps, image timing/clarity/capacity and automatic postflight sync. Supplied previews are not original JPEGs; image capture times/locations and flight-log correlation remain unverified. **The code on `main` is the earlier preserved flight-trial version**, not the integrated desktop/camera release.
+The operator reports **two completed outdoor autonomous inspection and return sorties** at a stadium, provisionally recorded as **field trial 03**. A separate ESP32-CAM PSRAM fallback produced images that were recovered after the trial, with manual photo sync. The [full illustrated field-trial report](https://github.com/Qysser/Forest-Monitor-Ground-Air/blob/evidence/field-trial-03-2026-12-16/evidence/field-trial-03-2026-12-16/README.md) includes the system map, sequence, 10 initial chat previews, 12 numbered camera previews, issues, evidence limitations and next measurements. The [archived trial summary #5](https://github.com/Qysser/Forest-Monitor-Ground-Air/issues/5) describes the observations and their limits. Engineering repairs, validation work and future ideas are kept separately in the [project backlog](PROJECT_BACKLOG.md). Supplied previews are not original JPEGs; image capture times/locations and flight-log correlation remain unverified. **The code on `main` is the earlier preserved flight-trial version**, not the integrated desktop/camera release.
 
 ## Project vision — persistent autonomous monitoring
 
@@ -60,7 +60,7 @@ Development is tracked in the [phone locations, camera and wireless sensor branc
 | 6 Dec 2026 | Independent S1 ESP32/PIR sends `MOTION` and `CLEAR` by Wi-Fi to laptop | Bench-verified; receiver does not command aircraft | [Wireless sensor test branch](https://github.com/Qysser/Forest-Monitor-Ground-Air/tree/feature/mobile-sensors-smoke-review/sensor_wifi_test) |
 | 6 Dec 2026 | Phone sensor registration, camera media capture and smoke review | Development candidate; field validation pending | [Draft pull request #1](https://github.com/Qysser/Forest-Monitor-Ground-Air/pull/1) |
 | 15 Dec 2026 | Camera PSRAM buffering explored as a contingency when microSD is unavailable | Bench-tested candidate; physical flight evidence below | [Separate side project](https://github.com/Qysser/Side-Projects/tree/main/ForestGuard-Camera-PSRAM) |
-| 16 Dec 2026 | Two outdoor autonomous inspection/return sorties reported; camera previews recovered after manual sync | Operator observation; flight/image timing and landing offset need log verification | [Illustrated trial 03 report](https://github.com/Qysser/Forest-Monitor-Ground-Air/blob/evidence/field-trial-03-2026-12-16/evidence/field-trial-03-2026-12-16/README.md) · [follow-up #5](https://github.com/Qysser/Forest-Monitor-Ground-Air/issues/5) |
+| 16 Dec 2026 | Two outdoor autonomous inspection/return sorties reported; camera previews recovered after manual sync | Operator observation; flight/image timing and landing offset need log verification | [Illustrated trial 03 report](https://github.com/Qysser/Forest-Monitor-Ground-Air/blob/evidence/field-trial-03-2026-12-16/evidence/field-trial-03-2026-12-16/README.md) · [archive summary #5](https://github.com/Qysser/Forest-Monitor-Ground-Air/issues/5) |
 
 **Wireless test detail:** An S1 ESP32/PIR node powered independently of the laptop connected to a 2.4 GHz phone hotspot and sent repeated `MOTION` and `CLEAR` events to the standalone Python receiver over Wi-Fi. The receiver acknowledged events and suppressed a duplicate. This standalone receiver only logs sensor events; it does not command the aircraft.
 
@@ -74,6 +74,8 @@ Development is tracked in the [phone locations, camera and wireless sensor branc
 4. Measure alert-to-inspection latency, completion and energy use in repeatable trials.
 5. Validate persistent automatic observation collection and database updates, including routine periods without alerts.
 6. Measure data freshness, monitoring continuity and the frequency of exceptional human interventions.
+
+Development tasks, known defects, side projects and longer-term research are tracked in the [Forest Guard project backlog](PROJECT_BACKLOG.md). Trial reports remain historical experiment records.
 
 ## Current implementation
 
