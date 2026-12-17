@@ -4,11 +4,11 @@
 
 > **Academic research prototype — under active development.** The field-trial version focuses on ground sensing and UAV integration.
 
-This repository preserves the **Forest_Monitor_Field_Trial** version of the ground station. The project connects an ESP32/PIR ground alert to an ArduPilot quadcopter mission. The repository preserves the field-trial implementation and its original mission logic.
+This repository preserves the **Forest_Monitor_Field_Trial** version of the ground station. The project connects an ESP32/PIR ground alert to an ArduPilot quadcopter mission. Its original mission logic remains available as a reference for the early outdoor experiments.
 
 ## Latest field evidence — 16 December 2026
 
-The operator reports **two completed outdoor autonomous inspection and return sorties** at a stadium, provisionally recorded as **field trial 03**. A separate ESP32-CAM PSRAM fallback produced images that were recovered after the trial, with manual photo sync. The [full illustrated field-trial report](https://github.com/Qysser/Forest-Monitor-Ground-Air/blob/evidence/field-trial-03-2026-12-16/evidence/field-trial-03-2026-12-16/README.md) includes the system map, sequence, 10 initial chat previews, 12 numbered camera previews, issues, evidence limitations and next measurements. The [archived trial summary #5](https://github.com/Qysser/Forest-Monitor-Ground-Air/issues/5) describes the observations and their limits. Engineering repairs, validation work and future ideas are kept separately in the [project backlog](PROJECT_BACKLOG.md). Supplied previews are not original JPEGs; image capture times/locations and flight-log correlation remain unverified. **The code on `main` is the earlier preserved flight-trial version**, not the integrated desktop/camera release.
+The operator reports **two completed outdoor autonomous inspection and return sorties** at a stadium, provisionally recorded as **field trial 03**. A separate ESP32-CAM PSRAM fallback produced images that were recovered after the trial, with manual photo sync. The [full illustrated field-trial report](https://github.com/Qysser/Forest-Monitor-Ground-Air/blob/evidence/field-trial-03-2026-12-16/evidence/field-trial-03-2026-12-16/README.md) includes the system map, sequence, 10 initial chat previews, 12 numbered camera previews, observations and evidence limitations. The [archived trial summary #5](https://github.com/Qysser/Forest-Monitor-Ground-Air/issues/5) describes the observations and their limits. Supplied previews are not original JPEGs; image capture times/locations and flight-log correlation remain unverified. **The code on `main` is the earlier preserved flight-trial version**, not the integrated desktop/camera release.
 
 ## Project vision — persistent autonomous monitoring
 
@@ -50,7 +50,7 @@ When the ESP32-CAM microSD interface fails or an SD card is unavailable, the sep
 
 ## Active development
 
-Development is tracked in the [phone locations, camera and wireless sensor branch](https://github.com/Qysser/Forest-Monitor-Ground-Air/tree/feature/mobile-sensors-smoke-review) and its [draft pull request](https://github.com/Qysser/Forest-Monitor-Ground-Air/pull/1). The field-trial code on `main` remains the reference implementation for the initial outdoor experiments.
+The [integrated desktop branch](https://github.com/Qysser/Forest-Monitor-Ground-Air/tree/integration/forest-guard-desktop/desktop) documents the newer environmental application and distribution. The [phone locations, camera and wireless sensor branch](https://github.com/Qysser/Forest-Monitor-Ground-Air/tree/feature/mobile-sensors-smoke-review) and its [draft pull request](https://github.com/Qysser/Forest-Monitor-Ground-Air/pull/1) preserve an earlier development line. The code on `main` remains the reference for the initial outdoor field trials.
 
 ### Activity log
 
@@ -65,17 +65,6 @@ Development is tracked in the [phone locations, camera and wireless sensor branc
 **Wireless test detail:** An S1 ESP32/PIR node powered independently of the laptop connected to a 2.4 GHz phone hotspot and sent repeated `MOTION` and `CLEAR` events to the standalone Python receiver over Wi-Fi. The receiver acknowledged events and suppressed a duplicate. This standalone receiver only logs sensor events; it does not command the aircraft.
 
 **In development:** phone-based registration of sensor locations, optional camera capture near S1, video review, and smoke-model integration. These paths need their own physical validation before they can be described as a completed end-to-end wildfire detection system. See the draft pull request for implemented changes and limitations.
-
-### Current goals
-
-1. Register and independently verify each sensor location from a phone.
-2. Connect wireless sensor alerts to the desktop workflow without altering the proven flight-trial release.
-3. Validate airborne camera capture, media transfer and model assessment with real field data.
-4. Measure alert-to-inspection latency, completion and energy use in repeatable trials.
-5. Validate persistent automatic observation collection and database updates, including routine periods without alerts.
-6. Measure data freshness, monitoring continuity and the frequency of exceptional human interventions.
-
-Development tasks, known defects, side projects and longer-term research are tracked in the [Forest Guard project backlog](PROJECT_BACKLOG.md). Trial reports remain historical experiment records.
 
 ## Current implementation
 
@@ -107,11 +96,6 @@ The automated tests use mocked MAVLink connections.
 ## Repository hygiene
 
 S1 coordinates are hard-coded in `app.py`, `engine.py`, and `field_mission.py`. Runtime logs, flight recordings, credentials, and local configuration files are excluded by `.gitignore`.
-
-## Next research steps
-
-Register multiple sensor locations through a phone, add wildfire-relevant air measurements and still-image capture, measure alert-to-evidence latency and energy use, and compare ground-only with ground-plus-air confirmation. Keep prospective features distinct from measured results.
-
 
 ## Integrated Forest Guard desktop
 
