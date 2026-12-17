@@ -1,0 +1,26 @@
+stamp_utc,kind,sensor,detail
+2026-12-16T06:30:07.204825+00:00,experiment_started,,يا رب
+2026-12-16T06:30:31.370830+00:00,aircraft_error,S1,Aircraft heartbeat lost; onboard mission outcome unknown
+2026-12-16T06:33:04.329987+00:00,sensor_motion,S1,Wi-Fi
+2026-12-16T06:39:13.306614+00:00,flight_log,S1,Autopilot accepted upload; reading back mission before arming.
+2026-12-16T06:39:14.632658+00:00,flight_log,S1,"Onboard mission readback verified, including return command."
+2026-12-16T06:39:15.106203+00:00,flight_log,S1,Field mission stopped: camera timer could not start: HTTP Error 409: Conflict
+2026-12-16T06:44:07.995811+00:00,camera_psram_synced,,"0 transferred, 0 newly archived"
+2026-12-16T06:49:14.414132+00:00,flight_log,S1,"Onboard mission readback verified, including return command."
+2026-12-16T06:49:15.108525+00:00,flight_log,S1,"AUTO confirmed: FC controls takeoff, S1 loop and RTL independently of laptop."
+2026-12-16T06:49:15.190441+00:00,flight_log,S1,Mission: 1 Takeoff
+2026-12-16T06:49:19.967846+00:00,flight_log,S1,EKF3 IMU1 MAG0 in-flight yaw alignment complete
+2026-12-16T06:49:19.969511+00:00,flight_log,S1,EKF3 IMU0 MAG0 in-flight yaw alignment complete
+2026-12-16T06:49:26.314150+00:00,aircraft_error,S1,Aircraft heartbeat lost; onboard mission outcome unknown
+2026-12-16T06:55:59.197489+00:00,camera_psram_synced,,"0 transferred, 0 newly archived"
+2026-12-16T06:56:10.212381+00:00,camera_psram_synced,,"0 transferred, 0 newly archived"
+2026-12-16T06:56:41.689273+00:00,flight_log,S1,"Onboard mission readback verified, including return command."
+2026-12-16T06:56:42.677935+00:00,flight_log,S1,"AUTO confirmed: FC controls takeoff, S1 loop and RTL independently of laptop."
+2026-12-16T06:56:42.728065+00:00,flight_log,S1,Mission: 1 Takeoff
+2026-12-16T06:56:47.241732+00:00,flight_log,S1,EKF3 IMU0 MAG0 in-flight yaw alignment complete
+2026-12-16T06:56:47.292240+00:00,flight_log,S1,EKF3 IMU1 MAG0 in-flight yaw alignment complete
+2026-12-16T06:56:59.920778+00:00,aircraft_error,S1,Aircraft heartbeat lost; onboard mission outcome unknown
+2026-12-16T06:58:48.430812+00:00,image_received,,PSRAM_FG_0000.jpg
+2026-12-16T06:58:51.307577+00:00,image_received,,PSRAM_FG_0011.jpg
+2026-12-16T06:58:51.385220+00:00,camera_psram_synced,,"12 transferred, 12 newly archived"
+2026-12-16T12:22:17.635936+00:00,experiment_completed,,يا رب

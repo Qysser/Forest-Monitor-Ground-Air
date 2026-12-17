@@ -42,6 +42,9 @@ Four Open-Meteo weather samples were newly stored; they are external weather con
 - [Camera manifest](camera_manifest.csv): recorded original-file digests and IDs, not rehashed JPEGs.
 - [Weather observations](weather_observations.csv): selected actual database rows, coordinates omitted.
 
+- [Event excerpts](event_excerpts.csv): 25 selected unmodified source messages, not the complete event stream.
+- [Reproduction script](reproduce.py): read-only extraction of counts, image manifest and weather rows from the exact fingerprinted source snapshot. Source database is retained privately; CSV ordering may differ for tied counts.
+
 ## Scientific limitations and next evidence
 Obtain the original flight-controller .BIN logs for each sortie and original JPEGs. Verify mission completion, GPS track, actual altitude, return/landing offset and flight duration from onboard telemetry. Hash original JPEGs against the manifest; do not infer capture time or location from import time. No fire, smoke-detection accuracy, battery consumption or end-to-end reliability claim is supported by this session.
 
