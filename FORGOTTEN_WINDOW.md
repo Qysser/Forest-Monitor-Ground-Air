@@ -4,7 +4,7 @@ Two-person project with Andrei Botofan; stage submissions, prototype, APQ and De
 
 **Status key:** `[ ]` pending; `[x]` completed only after verification. Each item records its addition date, completion date and evidence. A blank completion date means the work has not been verified as complete. These files are working notes on a separate branch, not public project presentation pages.
 
-## 11. IoT Venture Studio — The Forgotten Window (conditional regular path)
+## IoT Venture Studio — The Forgotten Window (conditional regular path)
 
 This is the two-person course project with Andrei Botofan. Whether it remains an assessed obligation alongside the individual Track 4 equivalence path depends on the instructor's decision; do not assume both final tracks must be submitted.
 
