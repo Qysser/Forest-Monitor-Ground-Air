@@ -12,6 +12,8 @@ Retrospective examination of the operator's original application SQLite database
 - The recording duration is not airborne time. COMPLETED is an operator-entered recording outcome, not autopilot landing confirmation.
 - Source tables: operation_records, app_events, wireless_events, weather_observations, event_weather_context, camera_psram_imports, observation_context, visual_results, energy_readings. Public extracts omit exact coordinates, network settings, user paths, private keys and unrelated sessions.
 
+**Operator clarification (17 December 2026):** The experiment recorder was inadvertently left active after the practical activity ended. The operator estimates that the actual experimental activity lasted about one hour; this is a retrospective estimate, not a measured flight duration or a verified end time. The 5 h 52 min database session is retained unchanged for provenance. Events extracted across that entire session, including weather samples, must not all be attributed to airborne activity. Individual sortie durations and actual route remain pending onboard DataFlash logs.
+
 ## Results
 | Metric | Recorded value | Interpretation |
 |---|---:|---|
