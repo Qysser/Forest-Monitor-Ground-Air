@@ -31,3 +31,8 @@ Conditional individual Forest Guard research route, publication measurements, su
   _Added: 2026-12-17 · Completed: — · Evidence: —_
 - [ ] Prepare the topic/supervisor/expected-defence details needed for university or cultural-office administration when the programme requires them. Do not invent a confirmed thesis title.  
   _Added: 2026-12-17 · Completed: — · Evidence: —_
+
+## Supervisor proposal register — added 2026-12-17
+- [ ] Obtain promised reading on onboard environmental decision algorithms; record exact title, author, supervisor and date once received. Owner reports suggestion to evaluate onboard decision-making from sensor evidence rather than solely ground application instructions; no attribution to a named professor until confirmed.
+- [ ] Keep Professor Sebastian's suggestions separate; exact items and full name not yet established. Do not merge with Prof. Căleanu's approved smoke-image classification course topic.
+- [ ] Incorporate postflight report and route/log evidence into evaluation; recording session duration is not airborne duration. Owner estimates about one hour of experiment activity after forgetting to stop session, pending onboard timestamps.
