@@ -4,7 +4,7 @@ MAVLink 2 signing case study, ArduPilot SITL experiments, paper, slides and cour
 
 **Status key:** `[ ]` pending; `[x]` completed only after verification. Each item records its addition date, completion date and evidence. A blank completion date means the work has not been verified as complete. These files are working notes on a separate branch, not public project presentation pages.
 
-## 9. Cybersecurity in Smart Vehicles — MAVLink signing and exam
+## Cybersecurity in Smart Vehicles — MAVLink signing and exam
 
 - [x] Prepared an IEEE-style report draft and a presentation draft for the ArduPilot SITL/MAVLink 2 signing case study.  
   _Recorded as complete by: 2026-12-17 · Exact completion date: verify against linked evidence_
