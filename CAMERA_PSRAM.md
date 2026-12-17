@@ -4,7 +4,7 @@ Contingency image buffering, timed capture and transfer, separate from the prima
 
 **Status key:** `[ ]` pending; `[x]` completed only after verification. Each item records its addition date, completion date and evidence. A blank completion date means the work has not been verified as complete. These files are working notes on a separate branch, not public project presentation pages.
 
-## 2. ESP32-CAM, photo scheduling and storage
+## ESP32-CAM, photo scheduling and storage
 
 - [ ] Reproduce and explain HTTP 409 Conflict on camera timer start in a ground setup. Verify how an active timer/session is recognized and that failed camera setup refuses arming where required by the mission flow.  
   _Added: 2026-12-17 · Completed: — · Evidence: —_
