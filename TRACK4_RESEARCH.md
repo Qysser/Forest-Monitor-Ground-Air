@@ -4,7 +4,7 @@ Conditional individual Forest Guard research route, publication measurements, su
 
 **Status key:** `[ ]` pending; `[x]` completed only after verification. Each item records its addition date, completion date and evidence. A blank completion date means the work has not been verified as complete. These files are working notes on a separate branch, not public project presentation pages.
 
-## 6. Academic evidence and dissemination
+## Academic evidence and dissemination
 
 - [ ] Update the research manuscript to incorporate the December 2026 trial accurately, separating operator-observed flight, supplied previews, manually recovered images and unverified timestamp/location correlation.  
   _Added: 2026-12-17 · Completed: — · Evidence: —_
@@ -17,7 +17,7 @@ Conditional individual Forest Guard research route, publication measurements, su
 - [ ] Follow current opportunities for academic presentation, student competition and development support; verify dates and conditions before applying.  
   _Added: 2026-12-17 · Completed: — · Evidence: —_
 
-## 12. Conditional IoT Track 4 research route and thesis planning
+## Conditional IoT Track 4 research route and thesis planning
 
 - [ ] Confirm the instructor's Stage 1 go/no-go decision and scope agreement. Track 4 replaces regular laboratory/final exam assessment only if accepted for equivalence; do not claim acceptance from a draft report.  
   _Added: 2026-12-17 · Completed: — · Evidence: —_
