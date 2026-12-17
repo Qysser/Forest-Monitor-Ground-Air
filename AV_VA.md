@@ -4,7 +4,7 @@ Course, laboratory, project, attendance and exam. Older deadlines and course-nam
 
 **Status key:** `[ ]` pending; `[x]` completed only after verification. Each item records its addition date, completion date and evidence. A blank completion date means the work has not been verified as complete. These files are working notes on a separate branch, not public project presentation pages.
 
-## 10. Architecture of Vehicles / Vehicle Architecture (AV/VA)
+## Architecture of Vehicles / Vehicle Architecture (AV/VA)
 
 The prior course material used both AV and VA names; **verify the exact current course title and assessment instructions**. Older notes conflicted about project team size and dates, so no deadline below is treated as confirmed.
 
