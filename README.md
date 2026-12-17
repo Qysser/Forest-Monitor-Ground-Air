@@ -6,6 +6,10 @@
 
 This repository preserves the **Forest_Monitor_Field_Trial** version of the ground station. The project connects an ESP32/PIR ground alert to an ArduPilot quadcopter mission. The repository preserves the field-trial implementation and its original mission logic.
 
+## Latest field evidence — 16 December 2026
+
+The operator reports **two completed outdoor autonomous inspection and return sorties** at a stadium, provisionally recorded as **field trial 03**. A separate ESP32-CAM PSRAM fallback produced images that were recovered after the trial, with manual photo sync. The [full illustrated field-trial report](https://github.com/Qysser/Forest-Monitor-Ground-Air/blob/evidence/field-trial-03-2026-12-16/evidence/field-trial-03-2026-12-16/README.md) includes the system map, sequence, 10 initial chat previews, 12 numbered camera previews, issues, evidence limitations and next measurements. The [open follow-up issue #5](https://github.com/Qysser/Forest-Monitor-Ground-Air/issues/5) tracks landing offset, heartbeat gaps, image timing/clarity/capacity and automatic postflight sync. Supplied previews are not original JPEGs; image capture times/locations and flight-log correlation remain unverified. **The code on `main` is the earlier preserved flight-trial version**, not the integrated desktop/camera release.
+
 ## Project vision — persistent autonomous monitoring
 
 Forest Guard aims to become an integrated, continuously operating environmental monitoring system. Its core purpose is to collect observations autonomously, analyse ground-sensor and aerial-image data, refresh environmental context and maintain an evolving location-linked database without routine manual input. Periodic survey data are intended to supplement continuous ground observations, including when no alarm is present.
@@ -42,7 +46,7 @@ The visual smoke-classification component is documented in the companion public 
 
 ## Camera storage contingency — side experiment
 
-When the ESP32-CAM microSD interface fails or an SD card is unavailable, the separate [ForestGuard Camera PSRAM experiment](https://github.com/Qysser/Side-Projects/tree/main/ForestGuard-Camera-PSRAM) explores temporary offline JPEG buffering in PSRAM and transfer to the laptop after Wi-Fi returns. This is a **resource-constrained fallback**, not a replacement for persistent storage. Images disappear on power loss or reset, capacity and arrival timing are unverified on the physical camera, and it has not been validated in flight. Its firmware and optional desktop adapter are kept outside the preserved field-trial code.
+When the ESP32-CAM microSD interface fails or an SD card is unavailable, the separate [ForestGuard Camera PSRAM experiment](https://github.com/Qysser/Side-Projects/tree/main/ForestGuard-Camera-PSRAM) explores temporary offline JPEG buffering in PSRAM and transfer to the laptop after Wi-Fi returns. This is a **resource-constrained fallback**, not a replacement for persistent storage. Images disappear on power loss or reset. The operator's 16 December field trial supplied camera previews after two reported flights, establishing physical use of the fallback, while original JPEGs, exact capture timing, storage limits in that flight and automatic sync remain to be verified. Its firmware and desktop integration are kept outside the preserved field-trial code on `main`.
 
 ## Active development
 
@@ -55,7 +59,8 @@ Development is tracked in the [phone locations, camera and wireless sensor branc
 | Before 6 Dec 2026 | PIR alert, autonomous inspection route and return in two outdoor missions | Initial field trials | Preserved `main` field-trial code |
 | 6 Dec 2026 | Independent S1 ESP32/PIR sends `MOTION` and `CLEAR` by Wi-Fi to laptop | Bench-verified; receiver does not command aircraft | [Wireless sensor test branch](https://github.com/Qysser/Forest-Monitor-Ground-Air/tree/feature/mobile-sensors-smoke-review/sensor_wifi_test) |
 | 6 Dec 2026 | Phone sensor registration, camera media capture and smoke review | Development candidate; field validation pending | [Draft pull request #1](https://github.com/Qysser/Forest-Monitor-Ground-Air/pull/1) |
-| 15 Dec 2026 | Camera PSRAM buffering explored as a contingency when microSD is unavailable | Desktop adapter tests pass; physical camera capacity and flight use unverified | [Separate side project](https://github.com/Qysser/Side-Projects/tree/main/ForestGuard-Camera-PSRAM) |
+| 15 Dec 2026 | Camera PSRAM buffering explored as a contingency when microSD is unavailable | Bench-tested candidate; physical flight evidence below | [Separate side project](https://github.com/Qysser/Side-Projects/tree/main/ForestGuard-Camera-PSRAM) |
+| 16 Dec 2026 | Two outdoor autonomous inspection/return sorties reported; camera previews recovered after manual sync | Operator observation; flight/image timing and landing offset need log verification | [Illustrated trial 03 report](https://github.com/Qysser/Forest-Monitor-Ground-Air/blob/evidence/field-trial-03-2026-12-16/evidence/field-trial-03-2026-12-16/README.md) · [follow-up #5](https://github.com/Qysser/Forest-Monitor-Ground-Air/issues/5) |
 
 **Wireless test detail:** An S1 ESP32/PIR node powered independently of the laptop connected to a 2.4 GHz phone hotspot and sent repeated `MOTION` and `CLEAR` events to the standalone Python receiver over Wi-Fi. The receiver acknowledged events and suppressed a duplicate. This standalone receiver only logs sensor events; it does not command the aircraft.
 
