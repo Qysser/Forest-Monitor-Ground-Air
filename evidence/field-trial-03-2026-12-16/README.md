@@ -1,5 +1,7 @@
 # Forest Guard — field trial 03 (16 December 2026)
 
+> **Digital evidence update:** [Database audit and quantitative results](digital-evidence/README.md) now supplement the original operator report and image previews.
+
 **Operator:** Abdul Mohaimen Raad · **Location:** outdoor stadium · **Record type:** field experiment archive.
 
 The operator reported **two completed autonomous sorties**: departure, travel toward the selected observation area, a hold/orbit, return and landing. A powered ESP32-CAM held photographs temporarily in PSRAM, and the operator later imported photos manually to the laptop. The attached images show aerial views of the stadium and nearby ground. “Trial 03” is the provisional name used for this record; the numbering of earlier trials has not been independently reconciled.
