@@ -291,13 +291,14 @@ function fgFlightGeo(route,plan=[]){
  const valid=p=>p.lat!=null&&p.lon!=null&&Number.isFinite(Number(p.lat))&&Number.isFinite(Number(p.lon))&&Math.abs(Number(p.lat))<=90&&Math.abs(Number(p.lon))<=180;
  const points=route.filter(valid),planned=plan.filter(p=>!['TAKEOFF','HOLD','RTL'].includes(p.kind)&&valid(p));
  if(!window.L){$('fgFlightMap').style.display='none';fallback.open=true;status.textContent='Map library unavailable. Offline route diagram shown below.';return;}
+ $('fgFlightMap').style.display='block';
  if(!fgFlightMap){
   fgFlightMap=L.map('fgFlightMap',{scrollWheelZoom:false}).setView([45.75,21.23],13);
   const tiles=L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',referrerPolicy:'strict-origin-when-cross-origin'});
   tiles.on('tileerror',()=>{status.textContent='Background tiles unavailable. GPS route remains visible; open the offline diagram below.';fallback.open=true;});
   tiles.on('load',()=>{status.textContent='OpenStreetMap background · solid green: recorded GPS · dashed yellow: planned inspection (RTL unknown).';});
   tiles.addTo(fgFlightMap);fgFlightLayer=L.layerGroup().addTo(fgFlightMap);L.control.scale({imperial:false}).addTo(fgFlightMap);
-  new ResizeObserver(()=>{if($('fgFlightMap').offsetWidth&&$('fgFlightMap').offsetHeight){fgFlightMap.invalidateSize({pan:false});if(fgFlightBounds)fgFlightMap.fitBounds(fgFlightBounds,{padding:[25,25],maxZoom:18});}}).observe($('fgFlightMap'));
+  if(window.ResizeObserver)new ResizeObserver(()=>{if($('fgFlightMap').offsetWidth&&$('fgFlightMap').offsetHeight){fgFlightMap.invalidateSize({pan:false});}}).observe($('fgFlightMap'));
  }
  fgFlightLayer.clearLayers();const bounds=[];
  const toLL=p=>[Number(p.lat),Number(p.lon)];
@@ -329,7 +330,7 @@ function fgPaintFlight(r){
  fgFlightCurrent=r;const m=r.metrics,container=$('fgFlightMetrics');container.replaceChildren();
  fgArchiveExports.forEach(b=>b.disabled=false);
  for(const [key,label,unit] of fgFlightFields){const box=document.createElement('div'),small=document.createElement('small'),strong=document.createElement('strong');box.className='kpi';small.textContent=label;strong.textContent=m[key]==null?'—':Number(m[key]).toFixed(2)+' '+unit;strong.style.display='block';box.append(small,strong);container.append(box);}
- fgFlightPlot(m.route||[],m.planned_points||[]);fgFlightGeo(m.route||[],m.planned_points||[]);
+ fgFlightPlot(m.route||[],m.planned_points||[]);try{fgFlightGeo(m.route||[],m.planned_points||[]);}catch(e){$('fgRoutePlot').closest('details').open=true;$('fgFlightMapStatus').textContent='Geographic map unavailable; offline diagram retained.';console.warn('Flight map:',e);}
  const w=r.context.weather,vis=r.context.visual_session;
  $('fgFlightReport').textContent=r.report+'\n\nUTC: '+(m.start_utc||'unknown')+' → '+(m.end_utc||'unknown')+'\nSHA-256: '+r.id+(w?'\nWeather: '+w.temperature_c+' °C · '+w.humidity_pct+'% · wind '+w.wind_kmh+' km/h · '+w.source:'')+(vis?'\nVisual records (session-level only): '+JSON.stringify(vis.counts):'')+'\nSensor events during interval: '+JSON.stringify(r.context.sensor_events);
  $('fgFlightAIStatus').textContent=r.ai_error?'Local AI unavailable: '+r.ai_error:r.report_engine;
