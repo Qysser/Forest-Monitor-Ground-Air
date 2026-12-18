@@ -356,7 +356,7 @@ def photo_capture_metadata(blob, folder):
                 return (d+m/60+s/3600)*(-1 if ref==negative else 1)
             stamp=datetime.strptime(str(dt),'%Y:%m:%d %H:%M:%S').isoformat()+str(offset)
             return validated(stamp,coordinate(2,1,'N','S'),coordinate(4,3,'E','W'),'EXIF (declared)')
-    except (OSError,ValueError,TypeError,KeyError,AttributeError,OverflowError,ZeroDivisionError) as e:
+    except (OSError,ValueError,TypeError,KeyError,AttributeError,OverflowError,ZeroDivisionError,struct.error) as e:
         return dict(result,status='invalid',reason=str(e)[:200])
 
 
@@ -1073,6 +1073,37 @@ class State:
         dt,dm,_,w=min(candidates,key=lambda x:x[:3])
         return {**{k:v for k,v in w.items() if k!='raw_json'},'time_offset_s':dt,'distance_m':dm,
                 'scope':'stored regional weather; provisional 30-minute/1-km match, not airborne measurement'}
+    def local_fire_history(self,c):
+        """Counts in an explicitly supplied FIRMS archive; not proof of fire or coverage."""
+        p=self.folder/'fire_history'/'firms.csv'
+        if not p.is_file():return {'status':'CACHE_MISS','scope':'No local FIRMS archive imported'}
+        try:
+            if p.is_symlink() or p.parent.is_symlink():raise ValueError('Symbolic link not allowed')
+            with p.open('rb') as f:raw=f.read(20*1024*1024+1)
+            if len(raw)>20*1024*1024:raise ValueError('FIRMS archive exceeds 20 MiB limit')
+            t=datetime.fromisoformat(c['capture_utc'])
+            start=t-timedelta(days=30)
+            rows=csv.DictReader(io.StringIO(raw.decode('utf-8-sig')))
+            if not {'latitude','longitude','acq_date','acq_time'}<=set(rows.fieldnames or []):
+                raise ValueError('Expected FIRMS acquisition coordinates/date/time columns')
+            matched=set();invalid=0;valid=0;first=None;last=None
+            for row in rows:
+                try:
+                    d=datetime.strptime(row['acq_date']+' '+str(row['acq_time']).strip().zfill(4),'%Y-%m-%d %H%M').replace(tzinfo=timezone.utc)
+                    lat,lon=float(row['latitude']),float(row['longitude'])
+                    if not (math.isfinite(lat) and math.isfinite(lon) and -90<=lat<=90 and -180<=lon<=180):raise ValueError()
+                    valid+=1;first=d if first is None else min(first,d);last=d if last is None else max(last,d)
+                    if start<=d<=t and distance((c['latitude'],c['longitude']),(lat,lon))<=10000:
+                        matched.add((d.isoformat(),lat,lon,row.get('satellite',''),row.get('instrument','')))
+                except (KeyError,ValueError,TypeError,AttributeError):invalid+=1
+            return {'status':'LOCAL_ARCHIVE' if valid else 'CACHE_INVALID',
+                    'source':'NASA FIRMS CSV (locally supplied, not independently authenticated)',
+                    'sha256':hashlib.sha256(raw).hexdigest(),'detections':len(matched),
+                    'valid_rows':valid,'invalid_rows':invalid,'archive_first':first.isoformat() if first else None,
+                    'archive_last':last.isoformat() if last else None,
+                    'scope':'Imported thermal detections only, 30 days before capture / 10 km; coverage unverified, not confirmed individual fires'}
+        except (OSError,ValueError,TypeError,csv.Error) as e:
+            return {'status':'CACHE_INVALID','scope':str(e)[:200]}
     def automatic_image_context(self,d,source,meta):
         requested=d.get('mode',self.settings['source_modes'].get(source,'visual'))
         if requested not in ('visual','geographic','integrated'):raise ValueError('Unknown analysis mode')
@@ -1091,12 +1122,18 @@ class State:
             c=self.image_context({**d,'mode':'visual'},source)
             c['weather_status']='METADATA_MISSING' if meta['status']=='missing' else 'METADATA_INVALID'
         if c.get('capture_utc') and c['weather_status']!='DISABLED':
-            w=self.cached_image_weather(c)
-            c['weather_status']='CACHE_MATCHED' if w else 'CACHE_MISS'
-            if w:c['weather']=w
+            try:
+                w=self.cached_image_weather(c)
+                c['weather_status']='CACHE_MATCHED' if w else 'CACHE_MISS'
+                if w:c['weather']=w
+            except (sqlite3.Error,ValueError,TypeError,KeyError):
+                c['weather_status']='CACHE_ERROR'
         c['requested_mode']=requested
         c['metadata']=meta
-        c['fire_status']='NOT_CONNECTED' if d.get('fire') else 'DISABLED'
+        c['fire_status']='DISABLED'
+        if requested=='integrated' and self.settings.get('fire_history_enabled') and d.get('fire'):
+            c['fire_history']=self.local_fire_history(c) if c.get('capture_utc') else {'status':'METADATA_MISSING','scope':'Capture context missing'}
+            c['fire_status']=c['fire_history']['status']
         return c
     def analyse(self,blob,name,sid='',auto=True,options=None):
         from PIL import Image
@@ -1121,7 +1158,7 @@ class State:
                 else:
                     tmp=orig.with_suffix('.tmp');tmp.write_bytes(blob);os.replace(tmp,orig)
                 c['metadata']['original_path']=str(orig.relative_to(self.folder))
-                db.execute('INSERT INTO photo_provenance VALUES(?,?)',(iid,json.dumps({'metadata':c['metadata'],'weather':c.get('weather'),'requested_mode':c['requested_mode']},allow_nan=False)))
+                db.execute('INSERT INTO photo_provenance VALUES(?,?)',(iid,json.dumps({'metadata':c['metadata'],'weather':c.get('weather'),'fire_history':c.get('fire_history'),'requested_mode':c['requested_mode']},allow_nan=False)))
         self.event('image_received',c['sensor'],name,iid)
         if c['weather_status']=='QUEUED':
             def context_work():
