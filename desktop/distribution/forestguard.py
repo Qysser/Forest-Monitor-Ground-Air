@@ -897,7 +897,20 @@ class State:
             CREATE TABLE IF NOT EXISTS operation_records(id TEXT PRIMARY KEY,kind TEXT NOT NULL,name TEXT NOT NULL,started_utc TEXT NOT NULL,ended_utc TEXT,status TEXT NOT NULL,metadata TEXT NOT NULL,duration_seconds REAL,estimated_seconds REAL);
             ''')
     def environmental_root(self):
-        return Path.home()/'Desktop'/'FOREST_GUARD'
+        # Prefer an explicit resource root, then the installed application layout.
+        configured=self.settings.get('environmental_root') or os.environ.get('FORESTGUARD_ENVIRONMENTAL_ROOT')
+        if configured:
+            root=Path(configured).expanduser().resolve()
+            if not (root/'02_Environmental_AI').is_dir():
+                raise FileNotFoundError('Configured environmental resources not found: '+str(root/'02_Environmental_AI'))
+            return root
+        desktop=Path.home()/'Desktop'
+        candidates=(ROOT,ROOT/'FOREST_GUARD',ROOT.parent,ROOT.parent/'FOREST_GUARD',
+                    desktop/'ForestGuard_Desktop_V1'/'FOREST_GUARD',desktop/'FOREST_GUARD')
+        for root in candidates:
+            if (root/'02_Environmental_AI'/'environmental_live.py').is_file():
+                return root
+        raise FileNotFoundError('Environmental resources not found. Configure environmental_root or place FOREST_GUARD beside the application.')
     def environmental_import(self):
         folder=self.environmental_root()/'02_Environmental_AI'
         r=json.loads((folder/'environmental_latest.json').read_text(encoding='utf-8-sig'))
@@ -925,7 +938,8 @@ class State:
                 root=self.environmental_root(); folder=root/'02_Environmental_AI'; script=folder/'environmental_live.py'
                 python=root/'.venv_environmental'/'Scripts'/'python.exe'
                 if not python.is_file():python=root/'.venv_environmental'/'bin'/'python'
-                if not python.is_file() or not script.is_file():raise RuntimeError('Environmental model environment or script not found in Desktop/FOREST_GUARD')
+                if not script.is_file():raise FileNotFoundError('Environmental script not found: '+str(script))
+                if not python.is_file():raise FileNotFoundError('Environmental Python environment not found: '+str(root/'.venv_environmental'))
                 log=self.folder/'environmental_refresh.log'
                 with log.open('ab') as stream:
                     stream.write(('\n'+now()+' Environmental refresh\n').encode());stream.flush()
