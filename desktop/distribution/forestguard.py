@@ -864,7 +864,7 @@ class State:
         self.sensor_peer=None; self.aircraft_worker=None; self.aircraft_stop=threading.Event(); self.aircraft_data={}; self.aircraft_error=''; self.telemetry_install='idle'
         self.flight_requests=queue.Queue(); self.flight_enabled=False; self.flight_options={}; self.flight_status='Flight dispatch disabled'; self.flight_owner=None; self.flight_field=None; self.flight_syncing=False
         self.camera_sync_lock=threading.Lock()
-        self.settings={'diameter':500,'interval':900,'camera':'','auto_analyse':True,'source_modes':{'manual':'visual','camera':'integrated','sensor':'integrated'},'source_auto':{'manual':True,'camera':True,'sensor':True},'weather_enabled':True,'periodic_enabled':True,'fire_history_enabled':False,'notifications_enabled':True,'simulation_enabled':False,'sensor_ip':'','aircraft_port':'COM11','aircraft_baud':115200,'visual_policy':'consensus'}
+        self.settings={'diameter':500,'interval':900,'camera':'','auto_analyse':True,'source_modes':{'manual':'integrated','camera':'integrated','sensor':'integrated'},'source_auto':{'manual':True,'camera':True,'sensor':True},'weather_enabled':True,'periodic_enabled':True,'fire_history_enabled':False,'notifications_enabled':True,'simulation_enabled':False,'sensor_ip':'','aircraft_port':'COM11','aircraft_baud':115200,'visual_policy':'consensus'}
         self.environmental_status={'status':'WAITING','detail':'Awaiting environmental analysis','at':now()};self.environmental_thread=None
         self.flight_archive=FlightArchive(self)
         self.config=self.folder/'settings.json'
@@ -1111,8 +1111,9 @@ class State:
             c=self.image_context({**d,'mode':'visual'},source)
         elif d.get('manual_override'):
             c=self.image_context(d,source)
-            meta=dict(meta,source='operator supplied',status='available',
-                      capture_utc=c['capture_utc'],latitude=c['latitude'],longitude=c['longitude'])
+            meta={'sha256':meta['sha256'],'source':'operator supplied','status':'available',
+                  'capture_utc':c['capture_utc'],'latitude':c['latitude'],'longitude':c['longitude'],
+                  'flight_id':None,'image_id':None,'declared_metadata':meta}
         elif meta['status']=='available':
             # Real photo coordinates outrank a registered ground sensor location.
             c=self.image_context({**d,'mode':'geographic','latitude':meta['latitude'],
@@ -1282,7 +1283,8 @@ class State:
                 # The ESP does not record capture time or location. Do not assign
                 # download time as capture time or infer the S1 position.
                 result=self.analyse(path.read_bytes(),'PSRAM_'+path.name,'',bool(d.get('analyse',False)),
-                                    {'source':'camera','mode':'integrated','auto_context':True,'weather':True})
+                                    {'source':'camera','mode':self.settings['source_modes'].get('camera','integrated'),
+                                     'auto_context':True,'weather':True,'fire':self.settings.get('fire_history_enabled',False)})
                 with self.connect() as db:
                     db.execute('INSERT INTO camera_psram_imports VALUES(?,?,?)',(relative,result['id'],digest))
                 imported.append({'file':path.name,'id':result['id'],'status':result['status']})

@@ -55,6 +55,17 @@ class Tests(unittest.TestCase):
         m=metadata(self.image,self.root);self.assertEqual(m['status'],'available');self.assertEqual(m['flight_id'],'synthetic')
         self.sidecar(image_sha256='wrong');self.assertEqual(metadata(self.image,self.root)['status'],'invalid')
         self.sidecar(capture_utc='2026-01-02T12:00:00');self.assertEqual(metadata(self.image,self.root)['status'],'invalid')
+    def test_exif_with_timezone(self):
+        from PIL.TiffImagePlugin import IFDRational
+        ex=Image.Exif()
+        ex[36867]='2026:01:02 14:00:00'
+        ex[36881]='+02:00'
+        ex[34853]={1:'N',2:(IFDRational(45),IFDRational(0),IFDRational(0)),
+                   3:'E',4:(IFDRational(21),IFDRational(0),IFDRational(0))}
+        out=io.BytesIO();Image.new('RGB',(16,16)).save(out,'JPEG',exif=ex)
+        m=metadata(out.getvalue(),self.root)
+        self.assertEqual(m['status'],'available')
+        self.assertEqual(m['capture_utc'],self.stamp)
     def test_local_weather(self):
         db=sqlite3.connect(':memory:');self.addCleanup(db.close);db.row_factory=sqlite3.Row
         db.execute('CREATE TABLE weather_observations(observed_utc TEXT, latitude REAL, longitude REAL, source TEXT)')
