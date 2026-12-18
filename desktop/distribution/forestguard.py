@@ -11,6 +11,7 @@ from ctypes import wintypes
 from urllib.parse import urlsplit, parse_qs, urlencode
 from weather_collector import initialize, refresh_for_event
 from sensor_registry import SensorRegistry
+from flight_archive import FlightArchive, LogRecovery
 
 ROOT=Path(__file__).resolve().parent
 DATA=ROOT/'data'
@@ -518,6 +519,7 @@ class State:
         self.camera_sync_lock=threading.Lock()
         self.settings={'diameter':500,'interval':900,'camera':'','auto_analyse':True,'source_modes':{'manual':'visual','camera':'integrated','sensor':'integrated'},'source_auto':{'manual':True,'camera':True,'sensor':True},'weather_enabled':True,'periodic_enabled':True,'fire_history_enabled':False,'notifications_enabled':True,'simulation_enabled':False,'sensor_ip':'','aircraft_port':'COM11','aircraft_baud':115200,'visual_policy':'consensus'}
         self.environmental_status={'status':'WAITING','detail':'Awaiting environmental analysis','at':now()};self.environmental_thread=None
+        self.flight_archive=FlightArchive(self)
         self.config=self.folder/'settings.json'
         if self.config.exists(): self.settings.update(json.loads(self.config.read_text(encoding='utf-8')))
         with self.connect() as db:
@@ -1039,6 +1041,7 @@ class State:
                 owner.system,owner.component=h.get_srcSystem(),h.get_srcComponent()
                 owner.receive(h,time.monotonic())
                 field=FieldMission(owner,mavutil.mavlink)
+                recovery=LogRecovery(self.flight_archive,owner)
                 with self.lock:
                     self.flight_owner=owner;self.flight_field=field
                     self.flight_status='Connected; dispatch disabled'
@@ -1058,10 +1061,12 @@ class State:
                     if msg and msg.get_srcSystem()==owner.system and msg.get_srcComponent()==owner.component:
                         owner.receive(msg,stamp)
                         field.handle(msg,stamp)
+                        recovery.receive(msg,stamp)
                     while True:
                         try:action,payload=self.flight_requests.get_nowait()
                         except queue.Empty:break
                         if action=='START':
+                            recovery.cancel('Paused for mission dispatch')
                             with self.lock:self.flight_options=dict(payload)
                             field.start(time.monotonic(),target=payload['target'],hold_seconds=payload['hold_seconds'],altitude_m=payload['altitude_m'])
                         elif action=='RTL' and owner.armed and time.monotonic()-owner.hb_at<3:
@@ -1073,6 +1078,9 @@ class State:
                             if field.state=='IDLE' and not owner.armed:return
                     if stamp-owner.hb_at>5:raise TimeoutError('Aircraft heartbeat lost; onboard mission outcome unknown')
                     field.tick(time.monotonic())
+                    check=time.monotonic()
+                    safe=(field.state=='IDLE' and not self.flight_enabled and not owner.armed and check-owner.hb_at<3 and check-owner.global_at<3 and owner.relative_alt is not None and abs(owner.relative_alt)<1.5)
+                    recovery.tick(check,safe)
             except Exception as exc:
                 with self.lock:
                     self.aircraft_error=str(exc);self.flight_enabled=False
@@ -1189,6 +1197,10 @@ def serve(app,port=0):
                 b=(ROOT/'index.html').read_text(encoding='utf-8').replace('__FG_TOKEN__',token).encode();self.send_response(200);self.send_header('Content-Type','text/html; charset=utf-8');self.send_header('Cache-Control','no-store');self.end_headers();self.wfile.write(b);return
             if not self.auth():return self.reply({'error':'Unauthorized'},403)
             if p=='/api/state':return self.reply(app.snapshot())
+            if p=='/api/flights':return self.reply(app.flight_archive.list())
+            if p=='/api/flights/report':
+                try:return self.reply(app.flight_archive.get(parse_qs(urlsplit(self.path).query).get('id',[''])[0]))
+                except ValueError as e:return self.reply({'error':str(e)},400)
             if p=='/api/camera/psram/key':return self.reply(app.camera_key_status())
             if p=='/api/camera/psram/files':return self.reply({'items':app.camera_psram_files()})
             if p=='/api/camera/psram/photo':
@@ -1207,7 +1219,9 @@ def serve(app,port=0):
                 n=int(self.headers.get('Content-Length','0'))
                 if not 0<n<29_000_000:raise ValueError('Invalid request size')
                 d=json.loads(self.rfile.read(n));p=urlsplit(self.path).path;sid=d.get('sensor','S1');r={'ok':True}
-                if p=='/api/settings':app.save_settings(d)
+                if p=='/api/flights/import':r=app.flight_archive.import_manual(d)
+                elif p=='/api/flights/report':r=app.flight_archive.enrich(d)
+                elif p=='/api/settings':app.save_settings(d)
                 elif p=='/api/register':r=app.register(d)
                 elif p=='/api/monitor':
                     app.monitor=bool(d['enabled']);app.event('monitoring_'+('started' if app.monitor else 'stopped'))
