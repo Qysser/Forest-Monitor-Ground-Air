@@ -130,6 +130,16 @@ class FlightArchive:
     def __init__(self,app):
         self.app=app;self.root=app.folder/'flight_archive';self.root.mkdir(exist_ok=True)
         self.status='Idle; awaiting disarmed aircraft or BIN import'
+        self.config=self.root/'config.json';self.auto_model=''
+        try:
+            self.auto_model=str(json.loads(self.config.read_text(encoding='utf-8')).get('model',''))
+        except (OSError,ValueError):pass
+    def configure(self,d):
+        model=str(d.get('model','')).strip()
+        if model and not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.:/-]{0,100}',model):raise ValueError('Invalid local model name')
+        with self.app.lock:
+            self.save_json(self.config,{'model':model});self.auto_model=model
+        return {'model':model}
     def path(self,ident):
         if not re.fullmatch('[a-f0-9]{64}',ident):raise ValueError('Invalid flight ID')
         return self.root/ident
@@ -143,15 +153,30 @@ class FlightArchive:
             if not raw.exists():
                 tmp=folder/'original.part';tmp.write_bytes(data);os.replace(tmp,raw)
             elif hashlib.sha256(raw.read_bytes()).hexdigest()!=ident:raise ValueError('Existing archive hash mismatch')
-            try:r=analyse_bin(data)
-            except Exception as e:r={'status':'review_required','reason':str(e),'route':[]}
-            c=context(self.app,r)
-            report={'id':ident,'source':source,'remote':remote,'bytes':len(data),'metrics':r,'context':c,'report_engine':'deterministic','report':narrative(r,c)}
-            if (folder/'report.json').exists():
-                previous=json.loads((folder/'report.json').read_text(encoding='utf-8'))
-                if previous.get('remote') and remote is None:report['remote']=previous['remote']
+            prior=folder/'report.json'
+            if prior.exists():
+                previous=json.loads(prior.read_text(encoding='utf-8'))
+                if remote and previous.get('remote')!=remote:
+                    previous['remote']=remote;self.save_json(prior,previous)
+                return previous
+        try:r=analyse_bin(data)
+        except Exception as e:r={'status':'review_required','reason':str(e),'route':[]}
+        c=context(self.app,r)
+        report={'id':ident,'source':source,'remote':remote,'bytes':len(data),'metrics':r,'context':c,'report_engine':'deterministic','report':narrative(r,c)}
+        with self.app.lock:
             self.save_json(folder/'report.json',report)
+        model=self.auto_model
+        if model and r.get('airborne_s') is not None:
+            try:report['ai_report']=ai_narrative(report,model);report['report_engine']='local Ollama: '+model+' (unreviewed interpretation)'
+            except Exception as e:report['ai_error']=str(e)
+            with self.app.lock:self.save_json(folder/'report.json',report)
         return report
+    def accept_recovered(self,data,remote):
+        try:
+            self.import_bytes(data,'MAVLink',remote)
+        except Exception as e:
+            self.status='Archive write/analysis error: '+str(e)
+            self.app.event('flight_archive_error',detail=str(e))
     def import_manual(self,d):return self.import_bytes(base64.b64decode(d['blob'],validate=True))
     def list(self):
         items=[]
@@ -160,14 +185,14 @@ class FlightArchive:
                 r=json.loads(p.read_text(encoding='utf-8'));m=r['metrics']
                 items.append({'id':r['id'],'status':m['status'],'start_utc':m.get('start_utc'),'airborne_s':m.get('airborne_s'),'source':r['source']})
             except (OSError,ValueError,KeyError):continue
-        return {'status':self.status,'items':sorted(items,key=lambda r:r['start_utc'] or '',reverse=True)}
+        return {'status':self.status,'model':self.auto_model,'items':sorted(items,key=lambda r:r['start_utc'] or '',reverse=True)}
     def get(self,ident):
         p=self.path(ident)/'report.json'
         if not p.is_file():raise ValueError('Flight not found')
         return json.loads(p.read_text(encoding='utf-8'))
     def enrich(self,d):
         with self.app.lock:
-            r=self.get(d['id']);r['context']=context(self.app,r['metrics']);r['report']=narrative(r['metrics'],r['context']);r['report_engine']='deterministic';r.pop('ai_report',None)
+            r=self.get(d['id']);r['context']=context(self.app,r['metrics']);r['report']=narrative(r['metrics'],r['context']);r['report_engine']='deterministic';r.pop('ai_report',None);r.pop('ai_error',None)
             model=str(d.get('model','')).strip()
             self.save_json(self.path(r['id'])/'report.json',r)
         if model:
@@ -180,7 +205,7 @@ class FlightArchive:
         if not remote.get('time_utc'):return False
         for p in self.root.glob('*/report.json'):
             try:
-                if json.loads(p.read_text(encoding='utf-8')).get('remote')==remote:return True
+                if json.loads(p.read_text(encoding='utf-8')).get('remote')==remote and (p.parent/'original.bin').is_file() and (p.parent/'original.bin').stat().st_size==remote['size']:return True
             except (OSError,ValueError):continue
         return False
 
@@ -197,20 +222,21 @@ class LogRecovery:
             self.archive.status=reason
         self.state='idle';self.buf=None;self.todo=[];self.remote=None;self.next=time.monotonic()+15
     def request_chunk(self,now):
-        self.send('log_request_data_send',self.remote['id'],self.offset,min(90*32,len(self.buf)-self.offset));self.deadline=now+3
+        self.chunk_end=min(self.offset+90*32,len(self.buf))
+        self.send('log_request_data_send',self.remote['id'],self.offset,self.chunk_end-self.offset);self.deadline=now+3
     def begin_next(self,now):
         while self.todo:
             entry=self.todo.pop(0)
             if self.archive.known(entry):continue
             self.remote=entry;self.buf=bytearray(entry['size']);self.offset=0;self.retries=0;self.state='data';self.request_chunk(now);return
-        self.cancel('Post-flight log check finished');self.next=now+60
+        self.cancel('Post-flight log check finished; analysis queued as needed');self.next=float('inf')
     def receive(self,m,now):
         kind=m.get_type()
         if self.state=='list' and kind=='LOG_ENTRY':
             if 0<int(m.size)<=MAX_LOG:
                 self.entries[int(m.id)]={'system':self.owner.system,'id':int(m.id),'time_utc':int(m.time_utc),'size':int(m.size)}
             self.last=int(m.last_log_num);self.deadline=now+2
-            if int(m.num_logs)==0:self.cancel('No onboard logs reported')
+            if int(m.num_logs)==0:self.cancel('No onboard logs reported');self.next=float('inf')
         elif self.state=='data' and kind=='LOG_DATA' and int(m.id)==self.remote['id']:
             # Accept only next contiguous data. Out-of-order packets are re-requested from first gap.
             offset=int(m.ofs);n=int(m.count)
@@ -219,9 +245,9 @@ class LogRecovery:
             self.archive.status='Receiving log %s: %s/%s bytes'%(m.id,self.offset,len(self.buf))
             if self.offset==len(self.buf):
                 data=bytes(self.buf);remote=self.remote
-                self.owner.app.pool.submit(self.archive.import_bytes,data,'MAVLink',remote)
+                self.owner.app.pool.submit(self.archive.accept_recovered,data,remote)
                 self.buf=None;self.begin_next(now)
-            elif self.offset%(90*32)==0:self.request_chunk(now)
+            elif self.offset>=self.chunk_end:self.request_chunk(now)
     def tick(self,now,safe):
         if not safe:
             if self.state!='idle':self.cancel('Paused: aircraft not confirmed idle/disarmed')
@@ -234,7 +260,9 @@ class LogRecovery:
         elif self.state=='list' and now>=self.deadline:
             # Latest five entries, wrap-aware. Older logs can be imported manually.
             self.todo=sorted(self.entries.values(),key=lambda x:(self.last-x['id'])%65536)[:5]
-            self.begin_next(now)
+            if not self.entries:
+                self.cancel('No eligible log entries received; will retry');self.next=now+60
+            else:self.begin_next(now)
         elif self.state=='data' and now>=self.deadline:
             self.retries+=1
             if self.retries>4:self.cancel('Log transfer incomplete; automatic retry after idle period')

@@ -1221,6 +1221,7 @@ def serve(app,port=0):
                 d=json.loads(self.rfile.read(n));p=urlsplit(self.path).path;sid=d.get('sensor','S1');r={'ok':True}
                 if p=='/api/flights/import':r=app.flight_archive.import_manual(d)
                 elif p=='/api/flights/report':r=app.flight_archive.enrich(d)
+                elif p=='/api/flights/config':r=app.flight_archive.configure(d)
                 elif p=='/api/settings':app.save_settings(d)
                 elif p=='/api/register':r=app.register(d)
                 elif p=='/api/monitor':
