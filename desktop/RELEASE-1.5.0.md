@@ -1,0 +1,5 @@
+# Forest Guard 1.5.0 — archive and environmental desktop update
+
+In-place release from 1.4.5. Original flight control, serial communication, safety and camera operation code unchanged. Adds local BIN import, measured flight reports, geographic archive display with offline fallback, evidence exports, optional local report interpretation and relocation-aware environmental resources. No automatic MAVLink log retrieval, reconnect changes, autonomous photo synchronization or new airborne sensor driver in this release. These remain in the development branch pending bench validation. Existing data and AI model files are not included or replaced. Install only with the aircraft disconnected and verify the desktop and backups first.
+
+Validation evidence: Windows Fix3 owner confirmed map and manual import; standalone relocated environmental model run succeeded; owner reported data migration applied. This exact combined release has not undergone Windows integrated testing. Do not equate release publication with physical validation.
