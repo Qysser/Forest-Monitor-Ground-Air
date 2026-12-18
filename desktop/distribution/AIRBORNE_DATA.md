@@ -1,0 +1,7 @@
+# Airborne environmental data — offline intake contract
+
+This is a postflight reporting interface, not a sensor driver or flight-control feature. A future acquisition adapter writes an original UTF-8 JSONL file under the application's data/airborne_samples/<flight SHA-256>.jsonl. Each line contains schema_version (1), flight_id, record_id, sensor_id, timestamp_utc (timezone-aware), measurement, value (finite number), unit, quality (valid, uncalibrated, invalid), and calibration_id (required for valid). Preserve any independently recorded location or other original metadata in the raw log; this version does not infer a location or display markers from these records.
+
+The report associates records only with the explicit flight hash and verified airborne UTC interval. Duplicate sensor/record pairs and invalid fields are excluded and counted. Only records labeled valid with a calibration reference contribute to min/max/count summaries; the calibration reference is not independently verified. An optional local report model receives only aggregate measurements, not raw records. If no file exists, the report explicitly says so. Late-arriving data can be included using Refresh evidence. No hardware adapter, in-flight transfer, automatic sensor collection, georeferenced map display, or raw sensor export is verified or implemented here.
+
+Do not publish private raw measurements or coordinates without review.

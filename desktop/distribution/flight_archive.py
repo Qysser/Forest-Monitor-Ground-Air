@@ -124,8 +124,51 @@ def analyse_bin(data):
         'closest_recorded_s1_m':min((dist({'Lat':target['lat'],'Lng':target['lon']},g) for g in gps),default=None) if target else None,
         'route':[{'elapsed_s':(r['TimeUS']-lo)/1e6,'lat':r['Lat'],'lon':r['Lng'],'break_before':i>0 and r['TimeUS']-gps[i-1]['TimeUS']>2000000} for i,r in enumerate(gps)]}
     return result
-def context(app,r):
-    result={'weather':None,'visual_session':None,'sensor_events':None,'note':'No verified per-image or per-sensor flight attribution.'}
+def airborne_context(app, ident, metrics):
+    """Read an optional post-flight environmental sensor log; never controls aircraft."""
+    result={'status':'missing','accepted':0,'rejected':0,'measurements':[],
+            'scope':'airborne environmental records supplied by a sensor; not regional weather'}
+    if not ident or not re.fullmatch(r'[a-f0-9]{64}',ident):return result
+    path=app.folder/'airborne_samples'/(ident+'.jsonl')
+    if not path.is_file():return result
+    try:
+        if path.is_symlink() or path.parent.is_symlink():raise ValueError('Symbolic link not allowed')
+        with path.open('rb') as stream:raw=stream.read(2*1024*1024+1)
+        if len(raw)>2*1024*1024:raise ValueError('Environmental log exceeds 2 MiB limit')
+        result['source_sha256']=hashlib.sha256(raw).hexdigest()
+        start=datetime.fromisoformat(metrics['start_utc']);end=datetime.fromisoformat(metrics['end_utc'])
+        if start.tzinfo is None or end.tzinfo is None:raise ValueError('Flight UTC unavailable')
+        groups={};seen=set();quality={}
+        for line in raw.decode('utf-8-sig').splitlines():
+            if not line.strip():continue
+            try:
+                x=json.loads(line)
+                if x['schema_version']!=1 or x['flight_id']!=ident:raise ValueError()
+                stamp=datetime.fromisoformat(x['timestamp_utc'].replace('Z','+00:00'))
+                if stamp.tzinfo is None or not start<=stamp<=end:raise ValueError()
+                sensor=x['sensor_id'];rid=x['record_id'];name=x['measurement'];unit=x['unit'];q=x['quality']
+                if not all(isinstance(v,str) and re.fullmatch(r'[A-Za-z0-9_.-]{1,64}',v) for v in (sensor,rid,name)):raise ValueError()
+                if not isinstance(unit,str) or not 1<=len(unit)<=24 or not unit.isprintable():raise ValueError()
+                if q not in ('valid','uncalibrated','invalid'):raise ValueError()
+                v=x['value']
+                if isinstance(v,bool) or not isinstance(v,(int,float)) or not math.isfinite(v):raise ValueError()
+                if q=='valid' and (not isinstance(x.get('calibration_id'),str) or not x['calibration_id'].strip()):raise ValueError()
+                if (sensor,rid) in seen:raise ValueError()
+                seen.add((sensor,rid));result['accepted']+=1;quality[q]=quality.get(q,0)+1
+                if q=='valid':
+                    g=groups.setdefault((name,unit),{'count':0,'min':v,'max':v})
+                    g['count']+=1;g['min']=min(g['min'],v);g['max']=max(g['max'],v)
+            except (KeyError,ValueError,TypeError,AttributeError,OverflowError):
+                result['rejected']+=1
+        result['quality_counts']=quality
+        result['measurements']=[{'measurement':n,'unit':u,**g} for (n,u),g in sorted(groups.items())]
+        result['status']='review_required' if result['rejected'] or not result['accepted'] else 'available'
+    except (OSError,ValueError,TypeError,KeyError,UnicodeError) as e:
+        result['status']='review_required';result['reason']=str(e)
+    return result
+
+def context(app,r,ident=None):
+    result={'weather':None,'visual_session':None,'sensor_events':None,'airborne_environment':airborne_context(app,ident,r),'note':'No verified per-image or per-sensor flight attribution.'}
     if not r.get('start_utc') or not r.get('end_utc'):return result
     try:
         # Match only an operation whose interval contains the whole flight. Never label session images as sortie images.
@@ -158,6 +201,9 @@ def narrative(r,c):
     if r.get('gcs_failsafe_message'):lines.append('GCS failsafe message recorded; investigate the communications link.')
     if c['weather']:lines.append('Regional weather available; not airborne measurements.')
     else:lines.append('No verified matching pre-flight weather sample.')
+    air=c.get('airborne_environment',{})
+    if air.get('status')=='missing':lines.append('No airborne environmental sensor log linked.')
+    elif air:lines.append('Airborne sensor log: %s; %d accepted, %d rejected. Calibrated observations: %s.'%(air['status'],air['accepted'],air['rejected'],json.dumps(air['measurements'],ensure_ascii=False)))
     lines.append('Visual evidence is session-level only unless separately verified. No fire, safety or reliability conclusion from this report.')
     return '\n'.join(lines)
 class _NoRedirect(HTTPRedirectHandler):
@@ -168,6 +214,8 @@ def ai_narrative(report,model):
     facts={k:v for k,v in report['metrics'].items() if k not in ('route','planned_points','start_utc','end_utc')}
     weather=report['context'].get('weather')
     if weather:facts['regional_weather']={k:v for k,v in weather.items() if k not in ('sensor_id','observed_utc','retrieved_utc')}
+    air=report['context'].get('airborne_environment',{})
+    if air.get('status')=='available':facts['airborne_environment']={'measurements':air['measurements'],'quality_counts':air.get('quality_counts',{})}
     facts['visual_attribution']='not verified per flight'
     prompt='Interpret these verified measurements in a concise engineering report. Do not invent data, recommend flight commands or claim fire detection. Explain uncertainty and missing evidence. Facts: '+json.dumps(facts,allow_nan=False)
     body=json.dumps({'model':model,'prompt':prompt,'stream':False,'options':{'temperature':0}}).encode()
@@ -211,7 +259,7 @@ class FlightArchive:
                 return previous
         try:r=analyse_bin(data)
         except Exception as e:r={'status':'review_required','reason':str(e),'route':[]}
-        c=context(self.app,r)
+        c=context(self.app,r,ident)
         report={'id':ident,'source':source,'remote':remote,'bytes':len(data),'metrics':r,'context':c,'report_engine':'deterministic','report':narrative(r,c)}
         with self.app.lock:
             self.save_json(folder/'report.json',report)
@@ -273,7 +321,7 @@ class FlightArchive:
         return output.getvalue()
     def enrich(self,d):
         with self.app.lock:
-            r=self.get(d['id']);r['context']=context(self.app,r['metrics']);r['report']=narrative(r['metrics'],r['context']);r['report_engine']='deterministic';r.pop('ai_report',None);r.pop('ai_error',None)
+            r=self.get(d['id']);r['context']=context(self.app,r['metrics'],r['id']);r['report']=narrative(r['metrics'],r['context']);r['report_engine']='deterministic';r.pop('ai_report',None);r.pop('ai_error',None)
             model=str(d.get('model','')).strip()
             self.save_json(self.path(r['id'])/'report.json',r)
         if model:
