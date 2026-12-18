@@ -306,6 +306,60 @@ class FlightArchive:
         return False
 # END OFFLINE POSTFLIGHT
 
+def photo_capture_metadata(blob, folder):
+    """Metadata only; never infer a capture timestamp from import time or a filename."""
+    from PIL import Image
+    digest=hashlib.sha256(blob).hexdigest()
+    result={'sha256':digest,'status':'missing','source':'none','capture_utc':None,
+            'latitude':None,'longitude':None,'flight_id':None,'image_id':None}
+    def validated(stamp,lat,lon,source):
+        t=datetime.fromisoformat(str(stamp).replace('Z','+00:00'))
+        if t.tzinfo is None or t>datetime.now(timezone.utc)+timedelta(minutes=5):
+            raise ValueError('Capture time requires valid UTC offset')
+        lat,lon=float(lat),float(lon)
+        if not (math.isfinite(lat) and math.isfinite(lon) and -90<=lat<=90 and -180<=lon<=180):
+            raise ValueError('Invalid photo coordinates')
+        return dict(result,status='available',source=source,capture_utc=t.astimezone(timezone.utc).isoformat(),
+                    latitude=lat,longitude=lon)
+    p=Path(folder)/'photo_metadata'/(digest+'.json')
+    try:
+        if p.is_file():
+            if p.is_symlink() or p.parent.is_symlink():raise ValueError('Metadata symlink not accepted')
+            with p.open('rb') as f:raw=f.read(65537)
+            if len(raw)>65536:raise ValueError('Metadata file too large')
+            x=json.loads(raw)
+            if x['schema_version']!=1 or x['image_sha256']!=digest:
+                raise ValueError('Metadata identity mismatch')
+            m=validated(x['capture_utc'],x['latitude'],x['longitude'],'hash-matched sidecar (declared)')
+            for k in ('flight_id','image_id','altitude_reference','clock_source'):
+                if isinstance(x.get(k),str):m[k]=x[k][:128]
+            if isinstance(x.get('altitude_m'),(int,float)) and math.isfinite(x['altitude_m']):
+                m['altitude_m']=x['altitude_m']
+            return m
+    except (OSError,ValueError,TypeError,KeyError,AttributeError,OverflowError) as e:
+        return dict(result,status='invalid',reason=str(e)[:200])
+    try:
+        with Image.open(io.BytesIO(blob)) as im:
+            ex=im.getexif()
+            sub=ex.get_ifd(34665)
+            gps=ex.get_ifd(34853)
+            dt=sub.get(36867) or ex.get(36867)
+            offset=sub.get(36881) or ex.get(36881)
+            if not (dt and offset and gps):
+                return result
+            def coordinate(tag,ref_tag,positive,negative):
+                v=gps[tag];ref=gps[ref_tag]
+                if isinstance(ref,bytes):ref=ref.decode('ascii')
+                if ref not in (positive,negative) or len(v)!=3:raise ValueError('Invalid EXIF GPS reference')
+                d,m,s=(float(n) for n in v)
+                if d<0 or not 0<=m<60 or not 0<=s<60:raise ValueError('Invalid EXIF GPS degrees')
+                return (d+m/60+s/3600)*(-1 if ref==negative else 1)
+            stamp=datetime.strptime(str(dt),'%Y:%m:%d %H:%M:%S').isoformat()+str(offset)
+            return validated(stamp,coordinate(2,1,'N','S'),coordinate(4,3,'E','W'),'EXIF (declared)')
+    except (OSError,ValueError,TypeError,KeyError,AttributeError,OverflowError,ZeroDivisionError) as e:
+        return dict(result,status='invalid',reason=str(e)[:200])
+
+
 ROOT=Path(__file__).resolve().parent
 DATA=ROOT/'data'
 class _DataBlob(ctypes.Structure):
@@ -825,6 +879,7 @@ class State:
             CREATE TABLE IF NOT EXISTS environmental_runs(processed_at TEXT PRIMARY KEY,observation_date TEXT NOT NULL,status TEXT NOT NULL,result TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS environmental_assessments(id TEXT PRIMARY KEY,result TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS visual_policies(id TEXT PRIMARY KEY,policy TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS photo_provenance(id TEXT PRIMARY KEY,result TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS observation_context(id TEXT PRIMARY KEY,source TEXT NOT NULL,mode TEXT NOT NULL,sensor TEXT,latitude REAL,longitude REAL,capture_utc TEXT,zone TEXT,weather_status TEXT NOT NULL,fire_status TEXT NOT NULL,archive_path TEXT,operation_id TEXT);
             CREATE TABLE IF NOT EXISTS camera_psram_imports(path TEXT PRIMARY KEY,observation_id TEXT NOT NULL,digest TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS operation_records(id TEXT PRIMARY KEY,kind TEXT NOT NULL,name TEXT NOT NULL,started_utc TEXT NOT NULL,ended_utc TEXT,status TEXT NOT NULL,metadata TEXT NOT NULL,duration_seconds REAL,estimated_seconds REAL);
@@ -999,6 +1054,50 @@ class State:
         else:context['weather_status']='QUEUED'
         if self.settings['fire_history_enabled'] and d.get('fire',True):context['fire_status']='NOT_CONNECTED'
         return context
+    def cached_image_weather(self,c):
+        """Regional stored weather near capture, never the download-time weather."""
+        if c.get('weather_status')=='DISABLED' or not c.get('capture_utc'):return None
+        stamp=c['capture_utc']
+        rows=self.rows('''SELECT * FROM weather_observations
+                          WHERE ABS(julianday(observed_utc)-julianday(?))<=30.0/1440
+                          ORDER BY ABS(julianday(observed_utc)-julianday(?)) LIMIT 2000''',(stamp,stamp))
+        candidates=[]
+        t=datetime.fromisoformat(stamp)
+        for w in rows:
+            try:
+                dt=abs((datetime.fromisoformat(w['observed_utc'].replace('Z','+00:00'))-t).total_seconds())
+                dm=distance((c['latitude'],c['longitude']),(float(w['latitude']),float(w['longitude'])))
+                if dt<=1800 and dm<=1000:candidates.append((dt,dm,str(w.get('source','')),w))
+            except (TypeError,ValueError,KeyError,AttributeError):continue
+        if not candidates:return None
+        dt,dm,_,w=min(candidates,key=lambda x:x[:3])
+        return {**{k:v for k,v in w.items() if k!='raw_json'},'time_offset_s':dt,'distance_m':dm,
+                'scope':'stored regional weather; provisional 30-minute/1-km match, not airborne measurement'}
+    def automatic_image_context(self,d,source,meta):
+        requested=d.get('mode',self.settings['source_modes'].get(source,'visual'))
+        if requested not in ('visual','geographic','integrated'):raise ValueError('Unknown analysis mode')
+        if requested=='visual':
+            c=self.image_context({**d,'mode':'visual'},source)
+        elif d.get('manual_override'):
+            c=self.image_context(d,source)
+            meta=dict(meta,source='operator supplied',status='available',
+                      capture_utc=c['capture_utc'],latitude=c['latitude'],longitude=c['longitude'])
+        elif meta['status']=='available':
+            # Real photo coordinates outrank a registered ground sensor location.
+            c=self.image_context({**d,'mode':'geographic','latitude':meta['latitude'],
+                                  'longitude':meta['longitude'],'capture_utc':meta['capture_utc']},source)
+            c['mode']=requested
+        else:
+            c=self.image_context({**d,'mode':'visual'},source)
+            c['weather_status']='METADATA_MISSING' if meta['status']=='missing' else 'METADATA_INVALID'
+        if c.get('capture_utc') and c['weather_status']!='DISABLED':
+            w=self.cached_image_weather(c)
+            c['weather_status']='CACHE_MATCHED' if w else 'CACHE_MISS'
+            if w:c['weather']=w
+        c['requested_mode']=requested
+        c['metadata']=meta
+        c['fire_status']='NOT_CONNECTED' if d.get('fire') else 'DISABLED'
+        return c
     def analyse(self,blob,name,sid='',auto=True,options=None):
         from PIL import Image
         d=dict(options or {}); d.setdefault('sensor',sid); source=d.get('source','manual')
@@ -1006,12 +1105,23 @@ class State:
         with Image.open(io.BytesIO(blob)) as im:
             if im.width*im.height>40_000_000:raise ValueError('Image resolution too large')
             im.verify()
-        c=self.image_context(d,source)
+        automatic=bool(d.get('auto_context')) and source in ('manual','camera')
+        c=self.automatic_image_context(d,source,photo_capture_metadata(blob,self.folder)) if automatic else self.image_context(d,source)
         iid=uuid.uuid4().hex; p=self.folder/'captures'/(iid+'.jpg'); p.parent.mkdir(exist_ok=True)
         with Image.open(io.BytesIO(blob)) as im:im.convert('RGB').save(p,'JPEG',quality=95)
         with self.lock,self.connect() as db:
             active=db.execute("SELECT id FROM operation_records WHERE status='RECORDING' ORDER BY started_utc DESC LIMIT 1").fetchone()
             db.execute('INSERT INTO observation_context VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',(iid,c['source'],c['mode'],c['sensor'],c['latitude'],c['longitude'],c['capture_utc'],c['zone'],c['weather_status'],c['fire_status'],str(p.relative_to(self.folder)),active[0] if active else None))
+            if automatic:
+                # The derived JPEG is for inference; preserve source bytes separately.
+                orig=self.folder/'original_images'/(c['metadata']['sha256']+'.image')
+                orig.parent.mkdir(exist_ok=True)
+                if orig.exists():
+                    if hashlib.sha256(orig.read_bytes()).hexdigest()!=c['metadata']['sha256']:raise ValueError('Original image hash mismatch')
+                else:
+                    tmp=orig.with_suffix('.tmp');tmp.write_bytes(blob);os.replace(tmp,orig)
+                c['metadata']['original_path']=str(orig.relative_to(self.folder))
+                db.execute('INSERT INTO photo_provenance VALUES(?,?)',(iid,json.dumps({'metadata':c['metadata'],'weather':c.get('weather'),'requested_mode':c['requested_mode']},allow_nan=False)))
         self.event('image_received',c['sensor'],name,iid)
         if c['weather_status']=='QUEUED':
             def context_work():
@@ -1135,7 +1245,7 @@ class State:
                 # The ESP does not record capture time or location. Do not assign
                 # download time as capture time or infer the S1 position.
                 result=self.analyse(path.read_bytes(),'PSRAM_'+path.name,'',bool(d.get('analyse',False)),
-                                    {'source':'camera','mode':'visual'})
+                                    {'source':'camera','mode':'integrated','auto_context':True,'weather':True})
                 with self.connect() as db:
                     db.execute('INSERT INTO camera_psram_imports VALUES(?,?,?)',(relative,result['id'],digest))
                 imported.append({'file':path.name,'id':result['id'],'status':result['status']})
@@ -1143,7 +1253,7 @@ class State:
             self.event('camera_psram_synced','',f'{len(files)} transferred, {len(imported)} newly archived')
             return {'transferred':len(files),'imported':imported,'previously_archived':previous,
                     'folder':str((self.folder/'captures'/'psram').resolve()),
-                    'note':'Visual only: the ESP did not provide capture time or geographic location.'}
+                    'note':'Photo metadata is used only when available; missing metadata falls back to visual analysis.'}
         finally:self.camera_sync_lock.release()
     def camera_psram_files(self):
         records=self.rows('''SELECT i.observation_id AS id,i.path,v.label,v.score
@@ -1197,6 +1307,10 @@ class State:
                 r['context']=dict(ctx) if ctx else {'mode':'legacy','source':'unknown','weather_status':'UNVERIFIED_LEGACY_ASSOCIATION'}
                 linked=db.execute('''SELECT w.* FROM event_weather_context e JOIN weather_observations w ON w.sensor_id=e.sensor_id AND w.latitude=e.latitude AND w.longitude=e.longitude AND w.observed_utc=e.observed_utc AND w.source=e.source WHERE e.event_id=? AND e.status IN ('STORED','UNCHANGED') ORDER BY e.completed_utc DESC LIMIT 1''',(rid,)).fetchone()
                 if linked:r['context']['weather']={k:v for k,v in dict(linked).items() if k!='raw_json'}
+                provenance=db.execute('SELECT result FROM photo_provenance WHERE id=?',(rid,)).fetchone()
+                if provenance:
+                    meta=json.loads(provenance['result'])
+                    r['context'].update(meta)
         return {'items':records,'total':total,'offset':offset,'next_offset':offset+len(records) if offset+len(records)<total else None}
     def save_settings(self,d):
         v=int(d.get('diameter',self.settings['diameter'])); interval=int(d.get('interval',self.settings['interval']))
