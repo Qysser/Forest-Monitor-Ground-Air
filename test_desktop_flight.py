@@ -87,6 +87,20 @@ class FlightIntegrationTests(unittest.TestCase):
         self.assertIsNotNone(self.app.photo_sync_pending)
         self.assertTrue((Path(self.tmp.name)/'pending_photo_sync.json').is_file())
 
+    def test_unplanned_telemetry_loss_retries_without_enabling_dispatch(self):
+        with patch.object(self.app.stop,'wait',return_value=False), \
+             patch.object(self.app,'start_aircraft') as reconnect:
+            self.app.schedule_aircraft_reconnect()
+            for _ in range(100):
+                if reconnect.called:break
+                time.sleep(.01)
+            reconnect.assert_called_once_with({})
+            self.assertFalse(self.app.flight_enabled)
+            self.app.aircraft_stop.set()
+            self.app.schedule_aircraft_reconnect()
+            time.sleep(.02)
+            reconnect.assert_called_once()
+
     def test_camera_timer_failure_after_readback_prevents_arming(self):
         c=Mock()
         c.mode_mapping.return_value={'GUIDED':4,'AUTO':3,'RTL':6}
