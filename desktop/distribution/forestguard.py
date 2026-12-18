@@ -1274,10 +1274,12 @@ class State:
         with self.lock:
             data=dict(self.aircraft_data); peer=dict(self.sensor_peer) if self.sensor_peer else None
             running=bool(self.aircraft_worker and self.aircraft_worker.is_alive())
-            install=self.telemetry_install; error=self.aircraft_error
+            connected=bool(self.flight_owner);install=self.telemetry_install; error=self.aircraft_error
         heartbeat=data.get('heartbeat_utc'); age=None
         if heartbeat:age=(datetime.now(timezone.utc)-datetime.fromisoformat(heartbeat)).total_seconds()
-        status=('Live telemetry' if running and age is not None and age<5 else 'Stale / no heartbeat' if running else 'Disconnected')
+        status=('Live telemetry' if running and connected and age is not None and age<5
+                else 'Stale / last-known telemetry' if running and connected
+                else 'Connecting / last-known telemetry' if running else 'Disconnected / last-known telemetry')
         return {'sensor_expected_ip':self.settings['sensor_ip'],'sensor_peer':peer,'aircraft':{'status':status,'running':running,'last':data,'error':error,'install':install,
                 'dispatch_enabled':self.flight_enabled,'mission_stage':self.flight_field.state if self.flight_field else 'IDLE',
                 'flight_status':self.flight_status,'target':self.flight_options.get('target'),'photo_syncing':self.flight_syncing,
@@ -1402,6 +1404,19 @@ class State:
             finally:
                 with self.lock:self.flight_syncing=False
         threading.Thread(target=worker,daemon=True).start()
+    def schedule_aircraft_reconnect(self):
+        if self.stop.is_set() or self.aircraft_stop.is_set():return
+        with self.lock:
+            self.flight_status='Aircraft telemetry lost; retrying connection. Flight outcome unknown.'
+        def retry():
+            if self.stop.wait(5):return
+            with self.lock:
+                if self.aircraft_stop.is_set() or self.stop.is_set():return
+                try:self.start_aircraft({})
+                except Exception as exc:
+                    self.aircraft_error='Automatic telemetry reconnect failed: '+str(exc)
+                    self.event('aircraft_reconnect_error','S1',str(exc))
+        threading.Thread(target=retry,daemon=True).start()
     def start_aircraft(self,d):
         if self.aircraft_worker and self.aircraft_worker.is_alive():raise ValueError('Disconnect aircraft before changing the port')
         self.device_settings(d)
@@ -1409,7 +1424,7 @@ class State:
         except ImportError as exc:raise ValueError('Telemetry library missing; use Install telemetry library') from exc
         self.aircraft_stop.clear()
         with self.lock:
-            self.aircraft_data={};self.aircraft_error='';self.flight_enabled=False
+            self.aircraft_error='';self.flight_enabled=False
             self.flight_status='Connecting aircraft telemetry'
         def work():
             c=None
@@ -1473,6 +1488,8 @@ class State:
             finally:
                 with self.lock:self.flight_owner=None;self.flight_field=None;self.flight_enabled=False
                 if c:c.close()
+                if not self.stop.is_set() and not self.aircraft_stop.is_set():
+                    self.schedule_aircraft_reconnect()
         self.aircraft_worker=threading.Thread(target=work,daemon=True);self.aircraft_worker.start()
         self.event('aircraft_listener_started',detail='MAVLink command link; dispatch requires explicit enable')
     def stop_aircraft(self):
