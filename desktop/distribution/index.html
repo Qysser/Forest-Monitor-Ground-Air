@@ -281,9 +281,9 @@ $('fgFlightConfigure').onclick=()=>{
 $('fgFlightDisable').onclick=()=>action('flight/disable',{},'Waiting dispatch cancelled');
 $('fgFlightRTL').onclick=async()=>{if(confirm('Request return to launch for the connected aircraft? Verify aircraft and RC control.'))await action('flight/rtl',{},'RTL requested; verify aircraft response')};
 playIntro();
-})();
-
 let fgFlightCurrent=null,fgFlightBusy=false,fgModelLoaded=false;
+const fgArchiveExports=['fgFlightExport','fgRouteExport','fgBundleExport','fgPrintFlight'].map($);
+fgArchiveExports.forEach(b=>b.disabled=true);
 const fgFlightFields=[['airborne_s','Airborne time','s'],['gps_distance_m','GPS track estimate','m'],['planned_inspection_path_m','Commanded inspection path','m'],['closest_recorded_s1_m','Nearest recorded S1 fix','m'],['max_relative_home_alt_m','Maximum relative altitude','m'],['max_gps_speed_m_s','Maximum GPS speed','m/s'],['consumed_mah','Charge consumed','mAh'],['consumed_wh','Energy consumed','Wh'],['estimated_home_to_landing_m','Estimated landing offset','m'],['gps_samples','GPS samples',''],['gps_gaps','GPS gaps','']];
 function fgFlightPlot(route,plan=[]){
  const svg=$('fgRoutePlot'),ns='http://www.w3.org/2000/svg';svg.replaceChildren();
@@ -305,6 +305,7 @@ function fgFlightPlot(route,plan=[]){
 }
 function fgPaintFlight(r){
  fgFlightCurrent=r;const m=r.metrics,container=$('fgFlightMetrics');container.replaceChildren();
+ fgArchiveExports.forEach(b=>b.disabled=false);
  for(const [key,label,unit] of fgFlightFields){const box=document.createElement('div'),small=document.createElement('small'),strong=document.createElement('strong');box.className='kpi';small.textContent=label;strong.textContent=m[key]==null?'—':Number(m[key]).toFixed(2)+' '+unit;strong.style.display='block';box.append(small,strong);container.append(box);}
  fgFlightPlot(m.route||[],m.planned_points||[]);
  const w=r.context.weather,vis=r.context.visual_session;
@@ -313,7 +314,7 @@ function fgPaintFlight(r){
  $('fgAIReport').textContent=r.ai_report||'';
 }
 async function fgReadFlight(){try{const id=$('fgFlightSelect').value;if(id)fgPaintFlight(await api('flights/report?id='+encodeURIComponent(id)));}catch(e){toast(e.message);}}
-async function fgRefreshFlights(){if(fgFlightBusy)return;try{const r=await api('flights');$('fgArchiveStatus').textContent=r.status;if(!fgModelLoaded){$('fgLocalModel').value=r.model||'';fgModelLoaded=true;}const select=$('fgFlightSelect'),prior=select.value;select.replaceChildren();for(const item of r.items){const o=document.createElement('option');o.value=item.id;o.textContent=(item.start_utc||item.id.slice(0,12))+' · '+item.status;select.append(o);}if(r.items.some(i=>i.id===prior))select.value=prior;if(select.value)await fgReadFlight();}catch(e){$('fgArchiveStatus').textContent=e.message;}}
+async function fgRefreshFlights(){if(fgFlightBusy)return;try{const r=await api('flights');$('fgArchiveStatus').textContent=r.items.length?r.status:'No archived flights yet. Choose Import BIN and select an original .bin file.';if(!fgModelLoaded){$('fgLocalModel').value=r.model||'';fgModelLoaded=true;}const select=$('fgFlightSelect'),prior=select.value;select.replaceChildren();for(const item of r.items){const o=document.createElement('option');o.value=item.id;o.textContent=(item.start_utc||item.id.slice(0,12))+' · '+item.status;select.append(o);}if(r.items.some(i=>i.id===prior))select.value=prior;if(select.value)await fgReadFlight();else{fgFlightCurrent=null;fgArchiveExports.forEach(b=>b.disabled=true);}}catch(e){$('fgArchiveStatus').textContent=e.message;}}
 $('fgFlightRefresh').onclick=fgRefreshFlights;$('fgFlightSelect').onchange=fgReadFlight;
 $('fgBinImport').onclick=()=>$('fgBinInput').click();
 $('fgBinInput').onchange=async e=>{fgFlightBusy=true;try{for(const f of e.target.files){if(f.size>20*1024*1024){toast('BIN exceeds 20 MiB manual browser limit');continue;}const blob=await new Promise((ok,no)=>{const rd=new FileReader();rd.onload=()=>ok(String(rd.result).split(',')[1]);rd.onerror=no;rd.readAsDataURL(f);});fgPaintFlight(await api('flights/import',{blob}));}}catch(err){toast(err.message);}finally{fgFlightBusy=false;e.target.value='';await fgRefreshFlights();}};
@@ -325,5 +326,6 @@ $('fgRouteExport').onclick=()=>{if(fgFlightCurrent)fgDownload('elapsed_s,latitud
 $('fgBundleExport').onclick=async()=>{if(!fgFlightCurrent)return;const b=$('fgBundleExport');b.disabled=true;try{const res=await fetch('/api/flights/bundle?id='+encodeURIComponent(fgFlightCurrent.id),{headers:{'X-FG-Token':apiToken}});if(!res.ok){const e=await res.json();throw Error(e.error||'Evidence export failed');}const blob=await res.blob(),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download='flight-evidence-'+fgFlightCurrent.id.slice(0,12)+'.zip';a.click();setTimeout(()=>URL.revokeObjectURL(url),2000);}catch(e){toast(e.message);}finally{b.disabled=false;}};
 $('fgPrintFlight').onclick=()=>{if(!fgFlightCurrent)return;const x=window.open('','_blank');if(!x){toast('Print window unavailable; export JSON');return;}const root=x.document.body;const title=x.document.createElement('h1');title.textContent='Forest Guard | Post-flight report';const pre=x.document.createElement('pre');pre.style.whiteSpace='pre-wrap';pre.textContent=$('fgFlightMetrics').innerText+'\n\n'+$('fgFlightReport').innerText+'\n\n'+$('fgFlightAIStatus').innerText+'\n'+$('fgAIReport').innerText;root.append(title,pre,x.document.importNode($('fgRoutePlot'),true));x.print();};
 fgRefreshFlights();setInterval(()=>{if($('intelligence').classList.contains('visible'))fgRefreshFlights();},8000);
+})();
 
 </script></body></html>
