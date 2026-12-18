@@ -1,6 +1,7 @@
 """Ground to air dispatch regressions with no real serial port or aircraft."""
 import tempfile
 import time
+import json
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -44,6 +45,47 @@ class FlightIntegrationTests(unittest.TestCase):
                                         interval=10,camera='10.41.66.50'))
         self.app.sensor('S1','MOTION','Serial')
         self.assertTrue(self.app.flight_requests.empty())
+
+    def test_accepted_mission_defaults_persist_without_saving_readiness_confirmation(self):
+        with patch.object(self.app,'camera_key',return_value='local-key'):
+            self.app.enable_flight(dict(altitude_m=18,hold_seconds=20,duration=110,
+                                        interval=9,camera='10.41.66.50',analyse=False))
+        saved=json.loads((Path(self.tmp.name)/'settings.json').read_text(encoding='utf-8'))
+        self.assertEqual(saved['mission_defaults'],dict(altitude_m=18.0,hold_seconds=20.0,
+                                                        duration=110,interval=9,analyse=False))
+        self.assertEqual(saved['camera'],'10.41.66.50')
+        self.assertNotIn('ready',saved)
+        reopened=appmod.State(Path(self.tmp.name),fetch=lambda *a:{'status':'STORED'})
+        self.addCleanup(reopened.shutdown)
+        self.assertEqual(reopened.settings['mission_defaults'],saved['mission_defaults'])
+
+    def test_pending_photo_sync_survives_restart_and_clears_after_verified_transfer(self):
+        self.app.flight_options={'camera':'10.41.66.50','analyse':False}
+        self.app.mark_photo_sync_pending()
+        reopened=appmod.State(Path(self.tmp.name),fetch=lambda *a:{'status':'STORED'})
+        self.addCleanup(reopened.shutdown)
+        self.assertIsNotNone(reopened.photo_sync_pending)
+        with patch.object(reopened,'camera_psram_sync',return_value={'transferred':2}) as sync:
+            reopened.schedule_photo_sync()
+            for _ in range(100):
+                if not reopened.flight_syncing:break
+                time.sleep(.01)
+            self.assertFalse(reopened.flight_syncing)
+        sync.assert_called_once()
+        self.assertIsNone(reopened.photo_sync_pending)
+        self.assertFalse((Path(self.tmp.name)/'pending_photo_sync.json').exists())
+
+    def test_empty_camera_archive_does_not_clear_pending_sync(self):
+        self.app.flight_options={'camera':'10.41.66.50','analyse':False}
+        self.app.mark_photo_sync_pending()
+        with patch.object(self.app,'camera_psram_sync',return_value={'transferred':0}), \
+             patch.object(self.app.stop,'wait',return_value=True):
+            self.app.schedule_photo_sync()
+            for _ in range(100):
+                if not self.app.flight_syncing:break
+                time.sleep(.01)
+        self.assertIsNotNone(self.app.photo_sync_pending)
+        self.assertTrue((Path(self.tmp.name)/'pending_photo_sync.json').is_file())
 
     def test_camera_timer_failure_after_readback_prevents_arming(self):
         c=Mock()
