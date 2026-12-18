@@ -1,14 +1,14 @@
 {
   "version": "1.5.0",
-  "commit": "b791d426d7d9fd2e49bfe862513d83a16f1ec4de",
+  "commit": "853f6f2fda43e171379787b03d438b3327ccd317",
   "files": {
     "forestguard.py": {
       "size": 110746,
       "sha256": "6213e3e3dd7a5820ca4029fcb32d1eb968716f158e9a0d58127e23c0fd3117ef"
     },
     "index.html": {
-      "size": 139125,
-      "sha256": "3fa3e5d9191bd6352ce644ca91dde7004005f80ca15f499607a9cb75941f360b"
+      "size": 139349,
+      "sha256": "ece5398144f92da8e0341f933706c41507a6a28095d8ffd0e50bcd7a0916c6b2"
     },
     "desktop-version.json": {
       "size": 20,
