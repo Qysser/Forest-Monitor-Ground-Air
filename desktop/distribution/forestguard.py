@@ -791,6 +791,9 @@ class FieldMission:
             self.transition('WAIT_ARM',now,12)
         elif self.state=='WAIT_ARM' and o.armed:
             self.arm_time=now
+            if hasattr(o,'app'):
+                try:o.app.mark_photo_sync_pending()
+                except Exception as exc:o.log('Could not persist photo sync request: '+str(exc))
             self.command(self.M.MAV_CMD_REQUEST_MESSAGE,self.M.MAVLINK_MSG_ID_HOME_POSITION)
             self.transition('WAIT_HOME',now,10)
         elif self.state=='WAIT_AUTO' and o.mode=='AUTO':
@@ -866,9 +869,15 @@ class State:
         self.folder=Path(folder); self.folder.mkdir(parents=True,exist_ok=True); self.db=self.folder/'environment.sqlite3'; self.registry=SensorRegistry(self.folder/'sensors.json'); self.fetch=fetch
         self.lock=threading.RLock(); self.pool=ThreadPoolExecutor(max_workers=2); self.model_lock=threading.Lock(); self.stop=threading.Event(); self.services=[]; self.wireless=None; self.phone=None; self.serial_worker=None; self.serial_stop=threading.Event(); self.phone_url=''; self.monitor=False; self.last_sensor={}; self.weather_status={}; self.pending=set(); self.model_status='Not loaded'; self.camera_status='Not tested'; self.camera_last_at=0; self.jobs={}
         self.sensor_peer=None; self.aircraft_worker=None; self.aircraft_stop=threading.Event(); self.aircraft_data={}; self.aircraft_error=''; self.telemetry_install='idle'
-        self.flight_requests=queue.Queue(); self.flight_enabled=False; self.flight_options={}; self.flight_status='Flight dispatch disabled'; self.flight_owner=None; self.flight_field=None; self.flight_syncing=False
+        self.flight_requests=queue.Queue(); self.flight_enabled=False; self.flight_options={}; self.flight_status='Flight dispatch disabled'; self.flight_owner=None; self.flight_field=None; self.flight_syncing=False; self.next_photo_sync=0
+        self.photo_sync_file=self.folder/'pending_photo_sync.json';self.photo_sync_pending=None
+        try:
+            if self.photo_sync_file.is_file():
+                pending=json.loads(self.photo_sync_file.read_text(encoding='utf-8'))
+                if isinstance(pending,dict) and pending.get('camera'):self.photo_sync_pending=pending
+        except (OSError,ValueError):pass
         self.camera_sync_lock=threading.Lock()
-        self.settings={'diameter':500,'interval':900,'camera':'','auto_analyse':True,'source_modes':{'manual':'visual','camera':'integrated','sensor':'integrated'},'source_auto':{'manual':True,'camera':True,'sensor':True},'weather_enabled':True,'periodic_enabled':True,'fire_history_enabled':False,'notifications_enabled':True,'simulation_enabled':False,'sensor_ip':'','aircraft_port':'COM11','aircraft_baud':115200,'visual_policy':'consensus'}
+        self.settings={'diameter':500,'interval':900,'camera':'','mission_defaults':{'altitude_m':15,'hold_seconds':25,'duration':120,'interval':10,'analyse':True},'auto_analyse':True,'source_modes':{'manual':'visual','camera':'integrated','sensor':'integrated'},'source_auto':{'manual':True,'camera':True,'sensor':True},'weather_enabled':True,'periodic_enabled':True,'fire_history_enabled':False,'notifications_enabled':True,'simulation_enabled':False,'sensor_ip':'','aircraft_port':'COM11','aircraft_baud':115200,'visual_policy':'consensus'}
         self.environmental_status={'status':'WAITING','detail':'Awaiting environmental analysis','at':now()};self.environmental_thread=None
         self.flight_archive=FlightArchive(self)
         self.config=self.folder/'settings.json'
@@ -1271,7 +1280,8 @@ class State:
         status=('Live telemetry' if running and age is not None and age<5 else 'Stale / no heartbeat' if running else 'Disconnected')
         return {'sensor_expected_ip':self.settings['sensor_ip'],'sensor_peer':peer,'aircraft':{'status':status,'running':running,'last':data,'error':error,'install':install,
                 'dispatch_enabled':self.flight_enabled,'mission_stage':self.flight_field.state if self.flight_field else 'IDLE',
-                'flight_status':self.flight_status,'target':self.flight_options.get('target'),'photo_syncing':self.flight_syncing}}
+                'flight_status':self.flight_status,'target':self.flight_options.get('target'),'photo_syncing':self.flight_syncing,
+                'photo_sync_pending':bool(self.photo_sync_pending)}}
     def device_settings(self,d):
         ip=str(d.get('sensor_ip',self.settings['sensor_ip'])).strip()
         if ip:
@@ -1328,6 +1338,11 @@ class State:
             if time.monotonic()-owner.hb_at>=3 or owner.armed or self.flight_field.state!='IDLE':
                 raise ValueError('Require fresh heartbeat, disarmed aircraft and idle mission')
             if self.flight_enabled:raise ValueError('A dispatch is already enabled')
+            self.settings['camera']=camera
+            self.settings['mission_defaults']={'altitude_m':altitude,'hold_seconds':hold,
+                                               'duration':duration,'interval':interval,
+                                               'analyse':bool(d.get('analyse',True))}
+            self.save_settings({})
             self.flight_options={'target':(loc['latitude'],loc['longitude']),
                                  'altitude_m':altitude,'hold_seconds':hold,
                                  'camera':camera,'duration':duration,'interval':interval,
@@ -1351,17 +1366,33 @@ class State:
         self.flight_requests.put(('RTL',None))
         self.event('flight_rtl_requested','S1')
         return {'queued':True}
+    def mark_photo_sync_pending(self):
+        with self.lock:
+            options=dict(self.flight_options)
+            if not options.get('camera'):return
+            pending={'camera':options['camera'],'analyse':options.get('analyse',True),
+                     'armed_utc':now()}
+            temporary=self.photo_sync_file.with_suffix('.tmp')
+            temporary.write_text(json.dumps(pending),encoding='utf-8')
+            os.replace(temporary,self.photo_sync_file)
+            self.photo_sync_pending=pending
+        self.event('flight_photo_sync_pending','S1','Camera photos will transfer after confirmed landing and restored Wi-Fi')
     def schedule_photo_sync(self):
         with self.lock:
-            if self.flight_syncing:return
-            self.flight_syncing=True;options=dict(self.flight_options)
+            if self.flight_syncing or not self.photo_sync_pending or time.monotonic()<self.next_photo_sync:return
+            self.flight_syncing=True;options=dict(self.photo_sync_pending);self.next_photo_sync=time.monotonic()+180
         def worker():
             try:
                 for attempt in range(12):
                     if self.stop.is_set():break
                     try:
                         result=self.camera_psram_sync({'url':options['camera'],'analyse':options['analyse']})
+                        if not result['transferred']:
+                            raise ValueError('Camera archive contains no photos yet')
                         with self.lock:self.flight_status=f'Returned; {result["transferred"]} camera photos archived'
+                        with self.lock:
+                            if self.photo_sync_pending==options:
+                                self.photo_sync_file.unlink(missing_ok=True);self.photo_sync_pending=None
                         return
                     except Exception as exc:
                         with self.lock:self.flight_status=f'Waiting for camera Wi-Fi to return ({attempt+1}/12): {exc}'
@@ -1427,11 +1458,13 @@ class State:
                                 owner.log('Operator RTL requested; verify return and landing with RC.')
                         elif action=='STOP':
                             if field.state=='IDLE' and not owner.armed:return
-                    if stamp-owner.hb_at>5:raise TimeoutError('Aircraft heartbeat lost; onboard mission outcome unknown')
+                    if stamp-owner.hb_at>10:raise TimeoutError('Aircraft heartbeat lost for 10 seconds; onboard mission outcome unknown')
                     field.tick(time.monotonic())
                     check=time.monotonic()
                     safe=(field.state=='IDLE' and not self.flight_enabled and not owner.armed and check-owner.hb_at<3 and check-owner.global_at<3 and owner.relative_alt is not None and abs(owner.relative_alt)<1.5)
                     recovery.tick(check,safe)
+                    if safe and recovery.was_safe and check-recovery.stable>=5 and self.photo_sync_pending:
+                        self.schedule_photo_sync()
             except Exception as exc:
                 with self.lock:
                     self.aircraft_error=str(exc);self.flight_enabled=False
