@@ -1,5 +1,7 @@
 # Forest Guard — field trial 03 (16 December 2026)
 
+> **18 December update:** [Onboard DataFlash validation](onboard-dataflash/README.md) independently confirms both landings and provides measured flight metrics. Earlier statements about missing onboard evidence are retained as historical context.
+
 > **Digital evidence update:** [Database audit and quantitative results](digital-evidence/README.md) now supplement the original operator report and image previews.
 
 **Operator:** Abdul Mohaimen Raad · **Location:** outdoor stadium · **Record type:** field experiment archive.

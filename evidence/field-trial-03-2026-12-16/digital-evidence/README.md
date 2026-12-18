@@ -1,5 +1,7 @@
 # FG-EXP-2026-12-16 | Ground–air field experiment — digital evidence
 
+> **18 December update:** [Onboard DataFlash validation](../onboard-dataflash/README.md) resolves both previously unknown flight outcomes. This application-only audit is preserved as the earlier evidence layer.
+
 **Forest Guard • Field trial 03 (provisional numbering) • 16 December 2026**
 
 ## Executive summary

@@ -1,0 +1,3 @@
+flight,airborne_s,gps_distance_m,max_relative_home_alt_m,max_gps_speed_m_s,consumed_mah,consumed_wh,min_voltage_v,max_current_a,gps_samples,pos_samples,estimated_home_to_landing_m
+1,115.042301,184.908897,16.286604,10.074,183.950472,2.735419,14.570480,8.237810,575,1151,0.232185
+2,114.167815,185.800699,15.452258,10.127,193.152604,2.794119,14.237930,8.515738,571,1141,0.349988

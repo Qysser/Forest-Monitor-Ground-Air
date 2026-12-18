@@ -1,0 +1,8 @@
+evidence,flight_1,flight_2
+AUTO mode,yes,yes
+Takeoff complete EV28,yes,yes
+Inspection waypoints reached,yes,yes
+RTL message,yes,yes
+GCS failsafe message,yes,yes
+Land complete EV18,yes,yes
+Disarmed EV11,yes,yes
