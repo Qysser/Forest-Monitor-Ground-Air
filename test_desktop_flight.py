@@ -1,0 +1,99 @@
+"""Ground to air dispatch regressions with no real serial port or aircraft."""
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+
+from test_desktop_psram import appmod
+from test_field_mission import FakeM, msg
+
+
+class FlightIntegrationTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.app = appmod.State(Path(self.tmp.name), fetch=lambda *a: {'status': 'STORED'})
+        self.addCleanup(self.app.shutdown)
+        self.app.registry.set('S1',45.746251,21.228425,source='test')
+        self.app.wireless = (object(),)
+        self.app.aircraft_worker = Mock()
+        self.app.aircraft_worker.is_alive.return_value = True
+        self.app.flight_owner = SimpleNamespace(hb_at=time.monotonic(),armed=False)
+        self.app.flight_field = SimpleNamespace(state='IDLE')
+
+    def test_authentic_new_motion_queues_once_and_copies_registered_location(self):
+        self.app.enable_flight(dict(altitude_m=15))
+        self.assertTrue(self.app.sensor('S1','MOTION','Wi-Fi','aabbccdd',1))
+        action,options=self.app.flight_requests.get_nowait()
+        self.assertEqual(action,'START')
+        self.assertEqual(options['target'],(45.746251,21.228425))
+        self.assertEqual(options['altitude_m'],15)
+        self.assertEqual(options['hold_seconds'],30)
+        self.assertFalse(self.app.sensor('S1','MOTION','Wi-Fi','aabbccdd',1))
+        self.assertTrue(self.app.flight_requests.empty())
+
+    def test_serial_motion_cannot_command_and_invalid_altitude_refused(self):
+        with self.assertRaises(ValueError):
+            self.app.enable_flight(dict(altitude_m=31))
+        self.app.enable_flight(dict(altitude_m=15))
+        self.app.sensor('S1','MOTION','Serial')
+        self.assertTrue(self.app.flight_requests.empty())
+
+    def test_camera_script_not_ready_prevents_arming(self):
+        c=Mock()
+        c.mode_mapping.return_value={'GUIDED':4,'AUTO':3,'RTL':6}
+        stamp=time.monotonic()
+        owner=SimpleNamespace(c=c,system=1,component=1,active=False,armed=False,
+            hb_at=stamp,gps=3,real_gps_ok=True,gps_at=stamp,
+            global_pos=(45.7464,21.228425),global_at=stamp,relative_alt=0,
+            camera_ready_at=0,
+            parameters={'ARMING_CHECK':1,'AUTO_OPTIONS':2,'FS_OPTIONS':18,
+                        'FS_GCS_ENABLE':5,'FS_THR_ENABLE':1,'RTL_ALT_FINAL':0,'RALLY_TOTAL':0,
+                        'SCR_ENABLE':1,'SERIAL4_PROTOCOL':28,'SERIAL4_BAUD':115},
+            log=Mock(),event=Mock(),emit=Mock())
+        mission=appmod.FieldMission(owner,FakeM)
+        mission.start(stamp,target=(45.746251,21.228425),hold_seconds=25,altitude_m=15)
+        self.assertEqual(mission.state,'IDLE')
+        self.assertEqual(mission.state,'IDLE')
+        c.mav.mission_count_send.assert_not_called()
+        c.mav.command_long_send.assert_not_called()
+
+    def test_verified_mission_and_camera_ack_precede_arm_command(self):
+        c=Mock()
+        c.mode_mapping.return_value={'GUIDED':4,'AUTO':3,'RTL':6}
+        stamp=time.monotonic()
+        owner=SimpleNamespace(c=c,system=1,component=1,active=False,armed=False,mode='',
+            hb_at=stamp,gps=3,real_gps_ok=True,gps_at=stamp,
+            global_pos=(45.7464,21.228425),global_at=stamp,relative_alt=0,
+            camera_ready_at=stamp,
+            parameters={'ARMING_CHECK':1,'AUTO_OPTIONS':2,'FS_OPTIONS':18,
+                        'FS_GCS_ENABLE':5,'FS_THR_ENABLE':1,'RTL_ALT_FINAL':0,'RALLY_TOTAL':0,
+                        'SCR_ENABLE':1,'SERIAL4_PROTOCOL':28,'SERIAL4_BAUD':115},
+            log=Mock(),event=Mock(),emit=Mock())
+        mission=appmod.FieldMission(owner,FakeM)
+        mission.start(stamp,target=(45.746251,21.228425),hold_seconds=25,altitude_m=15)
+        for i in range(len(mission.items)):
+            mission.handle(msg('MISSION_REQUEST_INT',seq=i,mission_type=0),stamp)
+        mission.handle(msg('MISSION_ACK',type=0,mission_type=0),stamp)
+        mission.handle(msg('MISSION_COUNT',count=len(mission.items),mission_type=0),stamp)
+        for i in range(1,len(mission.items)):
+            kind,point,alt=mission.items[i]
+            mission.handle(msg('MISSION_ITEM_INT',seq=i,mission_type=0,
+                command={'TAKEOFF':22,'WAYPOINT':16,'HOLD':19,'RTL':20}[kind],
+                x=round(point[0]*1e7),y=round(point[1]*1e7),z=alt,
+                param1=30 if kind=='HOLD' else 0),stamp)
+        self.assertEqual(len(mission.items),17)
+        self.assertEqual(mission.state,'WAIT_CURRENT')
+        c.mav.command_long_send.assert_not_called()
+        c.mav.command_long_send.assert_not_called()
+        mission.handle(msg('MISSION_CURRENT',seq=1),time.monotonic())
+        self.assertEqual(mission.state,'WAIT_GUIDED')
+        owner.mode='GUIDED'
+        mission.tick(time.monotonic())
+        c.mav.command_long_send.assert_called_once()
+
+
+if __name__ == '__main__':
+    unittest.main()
