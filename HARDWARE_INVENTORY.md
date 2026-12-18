@@ -5,9 +5,9 @@ Scope: shared hardware across ForestGuard and related projects. This branch is p
 ## Confirmed inventory from owner photographs and statements
 | Asset ID | Component | Qty | Status | Project / installation | Technical notes |
 |---|---|---:|---|---|---|
-| MCU-001 | ESP32 DevKit USB-C, CH340C | 1 | On hand; allocation unconfirmed | — | Integrated PCB antenna; 3.3 V logic; regulated 5 V USB input |
-| MCU-002 | Ai-Thinker ESP32-S module on apparent ESP32-CAM board | 1 | Installed; function unverified | Exact assembly to confirm | Wi-Fi/Bluetooth; antenna configuration and camera connection to verify |
-| MCU-003 | ESP-32U development board | 1 | On hand; antenna required/verify | — | External miniature RF connector (U.FL/IPEX-like); use compatible 2.4 GHz antenna before RF transmission; exact connector to verify |
+| MCU-001 | ESP32 DevKit USB-C, CH340C | 1 | In use | ForestGuard / ground sensor unit; node ID unconfirmed | Integrated PCB antenna; 3.3 V logic; regulated 5 V USB input |
+| MCU-002 | Ai-Thinker ESP32-S module on apparent ESP32-CAM board | 1 | In use | ForestGuard / drone; exact function unconfirmed | Wi-Fi/Bluetooth; antenna configuration and camera connection to verify |
+| MCU-003 | ESP-32U development board | 1 | Available (unused); antenna required/verify | Unallocated | External miniature RF connector (U.FL/IPEX-like); use compatible 2.4 GHz antenna before RF transmission; exact connector to verify |
 | ACC-001 | ESP32-CAM-MB programmer | 1 | On hand; allocation unconfirmed | — | CH340C, micro USB; not a separate ESP32 |
 | SNS-001 | Slotted photoelectric sensor, FC-03-like | 1 | On hand; allocation unconfirmed | — | Optical interruption / encoder; four pins; verify markings and voltage |
 | SNS-002 | Infrared obstacle avoidance sensor | 1 | On hand; allocation unconfirmed | — | Exact model unconfirmed; short range; not suitable as primary UAV collision avoidance; possible sheltered docking presence detector |
@@ -48,3 +48,4 @@ Scope: shared hardware across ForestGuard and related projects. This branch is p
 | Date | Change | Evidence |
 |---|---|---|
 | 2026-12-18 | Initial register; 3 ESP32 units, programmer, sensors, ADC and kit-listed BJTs; prior aircraft hardware listed separately for reconciliation | Owner photos and conversation; exact installation dates not established |
+| 2026-12-18 | MCU-001 in ground sensor unit; MCU-002 in drone; MCU-003 unused and unallocated | Owner confirmation; actual installation dates unknown |
