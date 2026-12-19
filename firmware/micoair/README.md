@@ -3,8 +3,12 @@
 The verified 18 December bench captures established UART capture and SD storage.
 This candidate adds an **onboard** trigger: the Lua script watches the 17-item
 Forest Guard mission and captures once when each of its seven `LOITER_TIME`
-items becomes current. Each hold lasts 30 seconds; its location is reached
-before capture starts. Capture and transfer run on the flight controller with
+items becomes current. Each hold settles for two seconds before capture. The
+Lua script advances the mission after the image and completion JSON are saved;
+the autopilot LOITER_TIME item has a 90-second ceiling, and the script requests
+RTL after two failed attempts or 85 seconds without a completed image. If the
+script itself stops, the autopilot can leave the hold at 90 seconds without an
+image, so ground validation of this behaviour is required. Capture and transfer run on the flight controller with
 no laptop timing dependency. Camera JPEG and completion JSON stay on MicoAir SD.
 
 The desktop connects through the existing MAVLink telemetry port. After a
@@ -27,8 +31,8 @@ an image on account of a laptop download.
    telemetry port, then use **Download verified photos** to retrieve the
    previous captures. Compare the local JPG and JSON against SD originals.
 
-**Do not fly this candidate before validating the new mission trigger and
-photo transfer on the actual controller.** Lua APIs, SD free space and MAVFTP
+**Do not fly this candidate before validating the new mission trigger, mission
+advance/timeout and photo transfer on the actual controller.** Lua APIs, SD free space and MAVFTP
 through the specific radio link have not been verified on this hardware. A
 `PreArm: Battery 1 low voltage failsafe` was present in the last bench log;
 the flight application does not bypass that or any other arming check.
