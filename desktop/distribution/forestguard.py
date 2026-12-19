@@ -915,7 +915,7 @@ class State:
         self.folder=Path(folder); self.folder.mkdir(parents=True,exist_ok=True); self.db=self.folder/'environment.sqlite3'; self.registry=SensorRegistry(self.folder/'sensors.json'); self.fetch=fetch
         self.lock=threading.RLock(); self.pool=ThreadPoolExecutor(max_workers=2); self.model_lock=threading.Lock(); self.stop=threading.Event(); self.services=[]; self.wireless=None; self.phone=None; self.serial_worker=None; self.serial_stop=threading.Event(); self.phone_url=''; self.monitor=False; self.last_sensor={}; self.weather_status={}; self.pending=set(); self.model_status='Not loaded'; self.camera_status='Not tested'; self.camera_last_at=0; self.jobs={}
         self.sensor_peer=None; self.aircraft_worker=None; self.aircraft_stop=threading.Event(); self.aircraft_data={}; self.aircraft_error=''; self.telemetry_install='idle'
-        self.flight_requests=queue.Queue(); self.flight_enabled=False; self.flight_options={}; self.flight_status='Flight dispatch disabled'; self.flight_owner=None; self.flight_field=None; self.flight_syncing=False; self.micoair_sync_status='idle';self.next_photo_sync=0
+        self.flight_requests=queue.Queue(); self.flight_enabled=False; self.flight_options={}; self.flight_status='Flight dispatch disabled'; self.flight_owner=None; self.flight_field=None; self.flight_syncing=False; self.micoair_sync_status='idle';self.next_photo_sync=0;self.next_micoair_sync=0
         self.photo_sync_file=self.folder/'pending_photo_sync.json';self.photo_sync_pending=None
         try:
             if self.photo_sync_file.is_file():
@@ -1590,6 +1590,7 @@ class State:
                                 c.mav.set_mode_send(owner.system,1,mapping['RTL'])
                                 owner.log('Operator RTL requested; verify return and landing with RC.')
                         elif action=='SYNC_PHOTOS':
+                            recovery.cancel('Photo transfer after landing')
                             self.schedule_photo_sync()
                         elif action=='STOP':
                             if field.state=='IDLE' and not owner.armed:return
@@ -1597,7 +1598,10 @@ class State:
                     field.tick(time.monotonic())
                     check=time.monotonic()
                     safe=(field.state=='IDLE' and not self.flight_enabled and not owner.armed and check-owner.hb_at<3 and check-owner.global_at<3 and owner.relative_alt is not None and abs(owner.relative_alt)<1.5)
-                    recovery.tick(check,safe)
+                    recovery.tick(check,safe and not self.flight_syncing)
+                    if safe and not self.flight_syncing and check>=self.next_micoair_sync:
+                        self.next_micoair_sync=check+1800
+                        self.schedule_photo_sync()
                     if safe and recovery.was_safe and check-recovery.stable>=5 and self.photo_sync_pending:
                         self.schedule_psram_photo_sync()
             except Exception as exc:
