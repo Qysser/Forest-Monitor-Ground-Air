@@ -1440,6 +1440,7 @@ class State:
             with self.lock:self.telemetry_install=result
         threading.Thread(target=work,daemon=True).start()
     def enable_flight(self,d):
+        if getattr(self,'ground_only',False):raise ValueError('Ground-test mode: flight dispatch disabled')
         altitude=float(d['altitude_m']);hold=90
         if not math.isfinite(altitude) or not 8<=altitude<=30:
             raise ValueError('Altitude 8–30 m required')
@@ -1805,7 +1806,7 @@ def serve(app,port=0):
     server=ThreadingHTTPServer(('127.0.0.1',port),Handler);threading.Thread(target=server.serve_forever,daemon=True).start();return server
 
 def main():
-    p=argparse.ArgumentParser();p.add_argument('--browser',action='store_true');p.add_argument('--data',type=Path,default=DATA);args=p.parse_args();app=State(args.data);srv=serve(app);url=f'http://127.0.0.1:{srv.server_port}/';threading.Thread(target=app.periodic,daemon=True).start()
+    p=argparse.ArgumentParser();p.add_argument('--browser',action='store_true');p.add_argument('--ground-only',action='store_true');p.add_argument('--data',type=Path,default=DATA);args=p.parse_args();app=State(args.data);app.ground_only=args.ground_only;srv=serve(app);url=f'http://127.0.0.1:{srv.server_port}/';threading.Thread(target=app.periodic,daemon=True).start()
     threading.Thread(target=app.environmental_periodic,daemon=True).start()
     app.monitor=True
     for sensor in app.registry.all():app.weather(sensor,'activation')
