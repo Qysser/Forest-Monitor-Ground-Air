@@ -24,6 +24,7 @@ local requested = math.floor(param:get("SCR_USER1") or 0)
 local AUTO_ITEMS, AUTO_HOLD_COMMAND, AUTO_MODE = 17, 19, 3
 local MAX_SLOTS = 2300 -- 2300 * 1.5 MB < 3.45 GB; reserve ~0.55 GB on nominal 4 GB SD.
 local auto_seq, auto_seen, auto_inflight, last_auto_index, auto_attempts = 1, -1, nil, -1, 0
+local hold_enter_ms = 0
 local capture_trigger, capture_item = "manual", nil
 local last_ready = 0
 
@@ -335,13 +336,38 @@ local function update()
   end
   -- The camera protocol runs in this Lua VM. Never command capture while the
   -- preceding image is transferring or when the FC is not armed in AUTO.
-  if state == "idle" and arming:is_armed() and vehicle:get_mode() == AUTO_MODE and
+  if arming:is_armed() and vehicle:get_mode() == AUTO_MODE and
      mission:num_commands() == AUTO_ITEMS then
     local idx = num(mission:get_current_nav_index())
     if idx and idx >= 3 and idx <= 15 and idx % 2 == 1 and
-       mission:get_current_nav_id() == AUTO_HOLD_COMMAND and idx ~= auto_seen then
-      if idx ~= last_auto_index then last_auto_index, auto_attempts = idx, 0 end
-      if auto_attempts >= 2 then return update, 20 end
+       mission:get_current_nav_id() == AUTO_HOLD_COMMAND then
+      if idx ~= last_auto_index then
+        last_auto_index, auto_attempts, hold_enter_ms = idx, 0, now()
+      end
+      if idx == auto_seen and state == "idle" then
+        -- The autopilot has independently verified the JPG and JSON. Move to
+        -- the next waypoint now instead of waiting for the full dwell ceiling.
+        if mission:set_current_cmd(idx + 1) then
+          say("image complete; advancing from hold " .. tostring(idx))
+        end
+        return update, 20
+      end
+      -- LOITER_TIME is an independent 90 s ceiling if the Lua VM stops.
+      -- While Lua runs, abort to RTL before that ceiling on failure/timeout.
+      if idx ~= auto_seen and now() - hold_enter_ms >= 85000 then
+        if mission:set_current_cmd(AUTO_ITEMS - 1) then
+          say("hold timed out without saved image; RTL", 3)
+        end
+        return update, 20
+      end
+      if state ~= "idle" then return update, 20 end
+      if auto_attempts >= 2 then
+        if mission:set_current_cmd(AUTO_ITEMS - 1) then
+          say("two camera attempts failed; RTL", 3)
+        end
+        return update, 20
+      end
+      if now() - hold_enter_ms < 2000 then return update, 20 end
       -- Bounded search avoids exceeding ArduPilot's per-callback Lua time limit.
       local attempts = 0
       while attempts < 10 do
