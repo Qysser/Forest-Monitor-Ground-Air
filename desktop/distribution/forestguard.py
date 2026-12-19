@@ -1454,6 +1454,10 @@ class State:
                 raise ValueError('Require fresh heartbeat, disarmed aircraft and idle mission')
             if self.flight_enabled:raise ValueError('A dispatch is already enabled')
             if self.flight_syncing:raise ValueError('Wait for camera photo download to finish')
+            self.settings['mission_defaults']={**self.settings.get('mission_defaults',{}),
+                                               'altitude_m':altitude,'hold_seconds':hold,
+                                               'analyse':bool(d.get('analyse',True))}
+            self.save_settings({})
             self.flight_options={'target':(loc['latitude'],loc['longitude']),
                                  'altitude_m':altitude,'hold_seconds':hold,
                                  'analyse':bool(d.get('analyse',True))}
