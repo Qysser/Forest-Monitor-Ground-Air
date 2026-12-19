@@ -11,7 +11,7 @@ from ctypes import wintypes
 from urllib.parse import urlsplit, parse_qs, urlencode
 from weather_collector import initialize, refresh_for_event
 from sensor_registry import SensorRegistry
-from micoair_photos import FTPClient, sync_pairs
+from micoair_photos import FTPClient, sync_pairs, check_camera_script, next_sequence, verified_pair
 # BEGIN INLINE POSTFLIGHT; regenerate from flight_archive.py before each release
 """Read-only post-flight evidence archive. No flight commands or parameter changes."""
 import base64, csv, hashlib, io, json, math, os, re, struct, time, zipfile
@@ -850,8 +850,77 @@ class _PhysicalOwner:
         self.run_id = None
         self.camera_ready_at = 0.0
         self.ftp = FTPClient(self.queue_ftp, lambda: not self.armed and
-                             not self.app.aircraft_stop.is_set() and not self.app.stop.is_set())
+                             not self.app.aircraft_stop.is_set() and not self.app.stop.is_set() and
+                             self.app.flight_owner is self and time.monotonic()-self.hb_at < 3)
         self.ftp_out = queue.Queue(maxsize=8)
+        self.photo_commands = queue.Queue(maxsize=2)
+        self.photo_replies = queue.Queue(maxsize=64)
+
+    def bench_live(self):
+        return (getattr(self.app, 'ground_only', False) and self.app.flight_owner is self
+                and self.app.flight_field is not None and self.app.flight_field.state == 'IDLE'
+                and not self.app.flight_enabled and not self.armed and time.monotonic()-self.hb_at < 3
+                and not self.app.aircraft_stop.is_set() and not self.app.stop.is_set())
+
+    def service_photo_command(self):
+        """Serial owner only. Discard expired requests, never re-send a trigger."""
+        try:
+            expires, sequence, previous = self.photo_commands.get_nowait()
+        except queue.Empty:
+            return
+        if not self.bench_live() or time.monotonic() >= expires:
+            return
+        if sequence is None:
+            self.c.mav.param_request_read_send(self.system, self.component, b'SCR_USER1', -1)
+        elif (1 <= sequence <= 999999 and sequence > previous and
+              self.parameters.get('SCR_USER1') == previous):
+            self.c.mav.param_set_send(self.system, self.component, b'SCR_USER1', float(sequence),
+                                      self.util.mavlink.MAV_PARAM_TYPE_REAL32)
+
+    def photo_reply(self, kind, value):
+        try:
+            self.photo_replies.put_nowait((kind, value))
+        except queue.Full:
+            pass
+
+    def capture_once(self, folder, status):
+        if not self.bench_live():
+            raise ValueError('Ground test needs live disarmed telemetry')
+        status('Checking camera script and free photo ID')
+        entries = self.ftp.listing()
+        check_camera_script(self.ftp, entries)
+        while not self.photo_replies.empty():
+            self.photo_replies.get_nowait()
+        deadline = time.monotonic() + 5
+        self.photo_commands.put_nowait((deadline, None, None))
+        sequence = None
+        while self.bench_live() and time.monotonic() < deadline:
+            try:
+                kind, value = self.photo_replies.get(timeout=.25)
+            except queue.Empty:
+                continue
+            if sequence is None:
+                if kind != 'param':
+                    continue
+                sequence = next_sequence(entries, folder, value)
+                self.photo_commands.put_nowait((time.monotonic()+3, sequence, value))
+                status(f'Photo {sequence}: waiting for camera acknowledgement')
+                deadline = time.monotonic() + 180
+            elif kind == 'param' and value == sequence:
+                status(f'Photo {sequence}: command confirmed, waiting for camera')
+            elif kind == 'text':
+                if re.match(rf'FGCAM: (?:SD )?SAVED {sequence}(?: |$)', value):
+                    status(f'Photo {sequence} saved on SD, checking files')
+                    return sequence
+                if re.match(rf'FGCAM: (?:FAILED|ID) {sequence}(?: |$)', value):
+                    raise ValueError(value)
+                if re.match(rf'FGCAM: (?:ESP READY|request) {sequence}(?: |$)', value):
+                    status(value + ' · waiting for SD save')
+        if sequence is None:
+            raise ValueError('No fresh SCR_USER1 reading. No trigger sent.')
+        raise ValueError(f'Photo {sequence}: save unconfirmed. Check archive before capturing again.')
+
+
     def queue_ftp(self, payload):
         self.ftp_out.put(payload, timeout=1)
     def emit(self, kind, value):
@@ -903,8 +972,12 @@ class _PhysicalOwner:
         elif kind == 'PARAM_VALUE':
             name=message.param_id.decode() if isinstance(message.param_id, bytes) else message.param_id
             self.parameters[name.rstrip('\x00')] = message.param_value
+            if name.rstrip('\x00') == 'SCR_USER1':
+                self.photo_reply('param', message.param_value)
         elif kind == 'STATUSTEXT':
             self.log(str(message.text))
+            if str(message.text).startswith('FGCAM:'):
+                self.photo_reply('text', str(message.text))
             if str(message.text).startswith('FGCAM: ready; onboard holds'):
                 self.camera_ready_at = stamp
         elif kind == 'FILE_TRANSFER_PROTOCOL':
@@ -915,7 +988,7 @@ class State:
         self.folder=Path(folder); self.folder.mkdir(parents=True,exist_ok=True); self.db=self.folder/'environment.sqlite3'; self.registry=SensorRegistry(self.folder/'sensors.json'); self.fetch=fetch
         self.lock=threading.RLock(); self.pool=ThreadPoolExecutor(max_workers=2); self.model_lock=threading.Lock(); self.stop=threading.Event(); self.services=[]; self.wireless=None; self.phone=None; self.serial_worker=None; self.serial_stop=threading.Event(); self.phone_url=''; self.monitor=False; self.last_sensor={}; self.weather_status={}; self.pending=set(); self.model_status='Not loaded'; self.camera_status='Not tested'; self.camera_last_at=0; self.jobs={}
         self.sensor_peer=None; self.aircraft_worker=None; self.aircraft_stop=threading.Event(); self.aircraft_data={}; self.aircraft_error=''; self.telemetry_install='idle'
-        self.flight_requests=queue.Queue(); self.flight_enabled=False; self.flight_options={}; self.flight_status='Flight dispatch disabled'; self.flight_owner=None; self.flight_field=None; self.flight_syncing=False; self.micoair_sync_status='idle';self.next_photo_sync=0;self.next_micoair_sync=0
+        self.flight_requests=queue.Queue(); self.flight_enabled=False; self.flight_options={}; self.flight_status='Flight dispatch disabled'; self.flight_owner=None; self.flight_field=None; self.flight_syncing=False; self.micoair_sync_status='idle';self.micoair_issues=[];self.micoair_revision=0;self.next_photo_sync=0;self.next_micoair_sync=0
         self.photo_sync_file=self.folder/'pending_photo_sync.json';self.photo_sync_pending=None
         try:
             if self.photo_sync_file.is_file():
@@ -1277,20 +1350,36 @@ class State:
         return {'name':path.name,'blob':base64.b64encode(data).decode('ascii')}
     def micoair_photos(self):
         folder=self.folder/'captures'/'micoair'
-        return [{'name':p.name,'metadata':json.loads(p.with_suffix('.json').read_text(encoding='utf-8'))}
-                for p in sorted(folder.glob('FG_*.jpg'),key=lambda p:p.stat().st_mtime,reverse=True)
-                if re.fullmatch(r'FG_[0-9]{6}(?:_[0-9a-f]{16})?\.jpg',p.name)
-                if p.with_suffix('.json').is_file()][:100]
+        items=[]
+        for path in sorted(folder.glob('FG_*.jpg'),key=lambda p:p.stat().st_mtime,reverse=True):
+            if not re.fullmatch(r'FG_[0-9]{6}(?:_[0-9a-f]{16})?\.jpg',path.name):
+                continue
+            try:
+                meta=path.with_suffix('.json')
+                if meta.stat().st_size>16384 or path.stat().st_size>1500000:
+                    continue
+                info=verified_pair(path.read_bytes(),meta.read_bytes(),int(path.name[3:9]))
+            except Exception:
+                continue
+            items.append({'name':path.name,'metadata':info})
+            if len(items)>=100:break
+        return items
     def micoair_photo(self,name):
         if not re.fullmatch(r'FG_[0-9]{6}(?:_[0-9a-f]{16})?\.jpg',name):raise ValueError('Invalid photo name')
         path=self.folder/'captures'/'micoair'/name
         if not path.is_file() or not path.with_suffix('.json').is_file():raise ValueError('Photo unavailable')
         data=path.read_bytes()
         if len(data)>1_500_000:raise ValueError('Photo too large')
+        try:verified_pair(data,path.with_suffix('.json').read_bytes(),int(name[3:9]))
+        except Exception as exc:raise ValueError('Photo verification failed') from exc
         return {'name':name,'blob':base64.b64encode(data).decode('ascii')}
-    def sync_micoair_photos(self,retries=1):
+    def sync_micoair_photos(self,retries=1,*,capture=False):
         with self.lock:
+            if capture and not getattr(self,'ground_only',False):
+                raise ValueError('Manual capture is available only in the ground test')
             if self.flight_syncing:
+                if capture:
+                    raise ValueError('Camera busy. No new capture requested.')
                 return {'status':'running','detail':self.micoair_sync_status}
             owner=self.flight_owner
             if (not owner or owner.armed or self.flight_enabled or
@@ -1298,7 +1387,14 @@ class State:
                 raise ValueError('Connect disarmed MicoAir telemetry before downloading photos')
             if time.monotonic()-owner.hb_at>3:
                 raise ValueError('Aircraft heartbeat is stale')
-            self.flight_syncing=True;self.micoair_sync_status='running'
+            self.flight_syncing=True;self.micoair_sync_status='Checking MicoAir SD';self.micoair_issues=[]
+        def progress(message):
+            with self.lock:
+                self.micoair_sync_status=message
+        def issue(message):
+            with self.lock:
+                if message not in self.micoair_issues:
+                    self.micoair_issues.append(message)
         def worker():
             folder=self.folder/'captures'/'micoair'
             def register(path,info):
@@ -1315,21 +1411,32 @@ class State:
                 with self.connect() as db:
                     db.execute('INSERT INTO camera_micoair_imports VALUES(?,?,?)',
                                (relative,result['id'],digest))
-                with self.lock:self.micoair_sync_status='Downloaded '+path.name
+                with self.lock:self.micoair_sync_status='Downloaded '+path.name;self.micoair_revision+=1
                 self.event('micoair_photo_imported','',path.name)
             try:
                 for attempt in range(retries):
                     try:
-                        files=sync_pairs(owner.ftp,folder,on_saved=register)
-                        for path in folder.glob('FG_*.jpg'):
+                        only=owner.capture_once(folder,progress) if capture else None
+                        files=sync_pairs(owner.ftp,folder,on_saved=register,on_status=progress,on_issue=issue,only=only)
+                        if capture and not files:
+                            raise ValueError(f'Photo {only}: no new verified pair. Check archive.')
+                        for path in (() if capture else folder.glob('FG_*.jpg')):
                             if re.fullmatch(r'FG_[0-9]{6}(?:_[0-9a-f]{16})?\.jpg',path.name) and path.with_suffix('.json').is_file():
+                                try:
+                                    verified_pair(path.read_bytes(),path.with_suffix('.json').read_bytes(),int(path.name[3:9]))
+                                except Exception:
+                                    issue(f'{path.name}: invalid local pair')
+                                    continue
                                 register(path,None)
-                        with self.lock:self.micoair_sync_status=f'Complete: {len(files)} new photos'
+                        progress((f'Complete: {files[0]["name"]} captured and verified' if capture else
+                                  f'Complete: {len(files)} new photos') +
+                                 (f' · {len(self.micoair_issues)} notices' if self.micoair_issues else ''))
                         self.event('micoair_photo_sync','',f'{len(files)} new photos archived')
                         return
                     except Exception as exc:
-                        with self.lock:self.micoair_sync_status=f'Retry {attempt+1}/{retries}: {exc}'
-                        if attempt+1==retries or self.stop.wait(5):
+                        last = capture or attempt+1==retries
+                        progress(('Stopped: ' if last else f'Retrying {attempt+1}/{retries}: ') + str(exc))
+                        if last or self.stop.wait(5):
                             self.event('micoair_photo_sync_error','',str(exc))
                             return
             finally:
@@ -1405,7 +1512,8 @@ class State:
         return {'sensor_expected_ip':self.settings['sensor_ip'],'sensor_peer':peer,'aircraft':{'status':status,'running':running,'last':data,'error':error,'install':install,
                 'dispatch_enabled':self.flight_enabled,'mission_stage':self.flight_field.state if self.flight_field else 'IDLE',
                 'flight_status':self.flight_status,'target':self.flight_options.get('target'),'photo_syncing':self.flight_syncing,
-                'photo_sync_pending':bool(self.photo_sync_pending),'micoair_sync_status':self.micoair_sync_status}}
+                'photo_sync_pending':bool(self.photo_sync_pending),'micoair_sync_status':self.micoair_sync_status,
+                'micoair_revision':self.micoair_revision,'micoair_issues':self.micoair_issues[:100],'ground_only':getattr(self,'ground_only',False)}}
     def device_settings(self,d):
         ip=str(d.get('sensor_ip',self.settings['sensor_ip'])).strip()
         if ip:
@@ -1476,6 +1584,7 @@ class State:
         self.event('flight_disabled','S1')
         return {'enabled':False}
     def flight_rtl(self):
+        if getattr(self,'ground_only',False):raise ValueError('Ground test: RTL command disabled')
         with self.lock:
             if not self.flight_owner or not self.flight_owner.armed or time.monotonic()-self.flight_owner.hb_at>=3:
                 raise ValueError('Live armed aircraft heartbeat required for RTL request')
@@ -1581,6 +1690,7 @@ class State:
                         owner.receive(msg,stamp)
                         field.handle(msg,stamp)
                         recovery.receive(msg,stamp)
+                    owner.service_photo_command()
                     try:ftp_payload=owner.ftp_out.get_nowait()
                     except queue.Empty:pass
                     else:c.mav.file_transfer_protocol_send(0,owner.system,owner.component,ftp_payload)
@@ -1606,7 +1716,7 @@ class State:
                     check=time.monotonic()
                     safe=(field.state=='IDLE' and not self.flight_enabled and not owner.armed and check-owner.hb_at<3 and check-owner.global_at<3 and owner.relative_alt is not None and abs(owner.relative_alt)<1.5)
                     recovery.tick(check,safe and not self.flight_syncing)
-                    if safe and not self.flight_syncing and check>=self.next_micoair_sync:
+                    if safe and not getattr(self,'ground_only',False) and not self.flight_syncing and check>=self.next_micoair_sync:
                         self.next_micoair_sync=check+1800
                         self.schedule_photo_sync()
                     if safe and recovery.was_safe and check-recovery.stable>=5 and self.photo_sync_pending:
@@ -1787,6 +1897,9 @@ def serve(app,port=0):
                     r={'blob':base64.b64encode(data).decode('ascii'),'stamp':now(),'url':address}
                 elif p=='/api/camera/psram/arm':r=app.camera_psram_arm(d)
                 elif p=='/api/camera/micoair/sync':r=app.sync_micoair_photos()
+                elif p=='/api/camera/micoair/capture':
+                    if d.get('confirm') is not True:raise ValueError('Confirm disarmed bench capture')
+                    r=app.sync_micoair_photos(capture=True)
                 elif p=='/api/camera/psram/sync':r=app.camera_psram_sync(d)
                 elif p=='/api/camera/psram/key':r=app.camera_key_action(d)
                 elif p=='/api/devices':app.device_settings(d)
