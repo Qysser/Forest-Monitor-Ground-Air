@@ -19,6 +19,26 @@ from test_micoair_photos import MockMAVFTP, pair
 
 
 class DesktopPhotoIntegration(unittest.TestCase):
+    def test_mission_altitude_persists_without_erasing_other_defaults(self):
+        with tempfile.TemporaryDirectory() as root:
+            app = State(Path(root), fetch=lambda *a: {'status': 'STORED'})
+            app.registry.set('S1', 45.746251, 21.228425, source='test')
+            app.wireless = (object(),)
+            app.aircraft_worker = Mock()
+            app.aircraft_worker.is_alive.return_value = True
+            app.flight_owner = SimpleNamespace(armed=False, hb_at=time.monotonic())
+            app.flight_field = SimpleNamespace(state='IDLE')
+            app.settings['mission_defaults']['interval'] = 7
+            app.enable_flight({'altitude_m': 18})
+            self.assertEqual(app.settings['mission_defaults']['interval'], 7)
+            app.shutdown()
+            again = State(Path(root), fetch=lambda *a: {'status': 'STORED'})
+            try:
+                self.assertEqual(again.settings['mission_defaults']['altitude_m'], 18)
+                self.assertEqual(again.settings['mission_defaults']['interval'], 7)
+            finally:
+                again.shutdown()
+
     def test_completed_pair_is_archived_and_visible(self):
         with tempfile.TemporaryDirectory() as root:
             app = State(Path(root), fetch=lambda *a: {'status': 'STORED'})
