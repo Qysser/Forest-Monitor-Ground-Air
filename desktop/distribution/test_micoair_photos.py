@@ -89,4 +89,20 @@ class PhotoTests(unittest.TestCase):
             self.assertEqual(len(list(Path(root).glob('FG_000007*.jpg'))),2)
 
 
+    def test_sparse_archive_bad_pair_does_not_block_good_pair(self):
+        jpg,meta=pair()
+        remote=MockMAVFTP({'FG_000003.json':meta,'FG_000004.JPG':jpg,
+                           'FG_000006.jpg':jpg,'FG_000006.json':b'{',
+                           'FG_000007.JPG':jpg,'FG_000007.JSON':meta})
+        notices,status=[],[]
+        with tempfile.TemporaryDirectory() as root:
+            saved=sync_pairs(remote.client,root,on_issue=notices.append,on_status=status.append)
+            self.assertEqual([x['name'] for x in saved],['FG_000007.jpg'])
+            self.assertTrue(any('100%' in msg for msg in status))
+            self.assertEqual(len(notices),4)
+            self.assertIn('missing JPG',notices[0])
+            self.assertIn('missing JSON',notices[1])
+            self.assertIn('ID 5: absent',notices[2])
+            self.assertIn('FG_000006',notices[3])
+
 if __name__=='__main__':unittest.main()
