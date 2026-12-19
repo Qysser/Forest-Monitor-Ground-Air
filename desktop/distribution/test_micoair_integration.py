@@ -51,6 +51,7 @@ class DesktopPhotoIntegration(unittest.TestCase):
             app.aircraft_worker.is_alive.return_value = True
             app.analyse = lambda *a, **kw: {'id': 'observation-7'}
             self.assertEqual(app.sync_micoair_photos()['status'], 'running')
+            self.assertEqual(app.sync_micoair_photos()['status'], 'running')
             for _ in range(100):
                 if not app.flight_syncing:
                     break
