@@ -589,8 +589,8 @@ def loop_points(center=S1):
 
 def build_plan(origin, target=S1, hold_seconds=0, altitude_m=TAKEOFF_M):
     """ArduPilot reserves seq 0 for HOME; first executable item is TAKEOFF at seq 1."""
-    if not 0 <= hold_seconds <= 30:
-        raise ValueError('Hold must be between 0 and 30 seconds')
+    if not 0 <= hold_seconds <= 90:
+        raise ValueError('Hold must be between 0 and 90 seconds')
     if not math.isfinite(altitude_m) or not 8 <= altitude_m <= 30:
         raise ValueError('Mission altitude must be 8–30 m')
     points=[target]+loop_points(target)
@@ -682,7 +682,7 @@ class FieldMission:
             o.log('Field mission refused: '+'; '.join(reasons));return
         self.origin=tuple(o.global_pos)
         self.target=tuple(target) if target is not None else S1
-        self.hold_seconds=30
+        self.hold_seconds=90
         self.altitude_m=altitude_m
         if (len(self.target)!=2 or not all(math.isfinite(v) for v in self.target)
                 or not -90<=self.target[0]<=90 or not -180<=self.target[1]<=180):
@@ -715,7 +715,7 @@ class FieldMission:
         frame=(self.M.MAV_FRAME_GLOBAL_RELATIVE_ALT if legacy
                else self.M.MAV_FRAME_GLOBAL_RELATIVE_ALT_INT)
         args=(self.o.system,self.o.component,seq,frame,
-              cmd,int(seq==1),1,30 if kind=='HOLD' else 0,0,0,0)
+              cmd,int(seq==1),1,90 if kind=='HOLD' else 0,0,0,0)
         if legacy:
             self.o.c.mav.mission_item_send(*args,lat,lon,alt,0)
         else:
@@ -759,7 +759,7 @@ class FieldMission:
             if expected_kind in ('WAYPOINT','HOLD'):
                 valid=valid and distance_m((lat,lon),expected_point)<1.0
             if expected_kind=='HOLD':
-                valid=valid and abs(m.param1-30)<0.2
+                valid=valid and abs(m.param1-90)<0.2
             if not valid:
                 self.fail(f'readback item {m.seq} differs from planned {expected_kind}',now);return
             self.verify_seq+=1
@@ -1440,7 +1440,7 @@ class State:
             with self.lock:self.telemetry_install=result
         threading.Thread(target=work,daemon=True).start()
     def enable_flight(self,d):
-        altitude=float(d['altitude_m']);hold=30
+        altitude=float(d['altitude_m']);hold=90
         if not math.isfinite(altitude) or not 8<=altitude<=30:
             raise ValueError('Altitude 8–30 m required')
         loc=self.registry.get('S1')
