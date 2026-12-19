@@ -1290,10 +1290,12 @@ class State:
         return {'name':name,'blob':base64.b64encode(data).decode('ascii')}
     def sync_micoair_photos(self,retries=1):
         with self.lock:
+            if self.flight_syncing:
+                return {'status':'running','detail':self.micoair_sync_status}
             owner=self.flight_owner
-            if (not owner or owner.armed or self.flight_syncing or self.flight_enabled or
+            if (not owner or owner.armed or self.flight_enabled or
                     (self.flight_field and self.flight_field.state!='IDLE') or not self.aircraft_worker.is_alive()):
-                raise ValueError('Connect disarmed MicoAir telemetry; no sync may already be running')
+                raise ValueError('Connect disarmed MicoAir telemetry before downloading photos')
             if time.monotonic()-owner.hb_at>3:
                 raise ValueError('Aircraft heartbeat is stale')
             self.flight_syncing=True;self.micoair_sync_status='running'
