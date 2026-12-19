@@ -216,7 +216,7 @@ const aircraftConnectionDialog=aircraftDialog;
 aircraftDialog=function(){
  aircraftConnectionDialog();
  $('dialogBody').insertAdjacentHTML('beforeend',`<hr><h3>MicoAir SD camera archive</h3><div class="actions"><button class="btn primary" id="fgSdSync">Download verified photos</button><button class="btn" id="fgSdBrowse">View downloaded photos</button></div><p id="fgSdStatus" class="recordnote">${esc(state?.connections?.aircraft?.micoair_sync_status||'Connect disarmed telemetry to sync')}</p><p class="recordnote">Photos are transferred over the existing MAVLink connection after landing. Originals remain on MicoAir SD.</p>`);
- $('fgSdSync').onclick=async()=>{try{await api('camera/micoair/sync',{});$('fgSdStatus').textContent='Downloading; keep telemetry connected and aircraft disarmed';toast('Camera download started')}catch(e){toast(e.message)}};
+ $('fgSdSync').onclick=async()=>{try{const result=await api('camera/micoair/sync',{});$('fgSdStatus').textContent=result.detail||'Downloading; keep telemetry connected and aircraft disarmed';$('fgSdSync').disabled=true;if(!result.detail)toast('Camera download started')}catch(e){toast(e.message)}};
  $('fgSdBrowse').onclick=async()=>{try{
   const {items}=await api('camera/micoair/files');
   dialog('MicoAir photos',`<p>${items.length} verified local photos</p><div id="fgSdGallery" class="actions" style="max-height:55vh;overflow:auto"></div>`);
@@ -292,7 +292,7 @@ $('fgFlightConfigure').onclick=()=>{
 };
 $('fgFlightDisable').onclick=()=>action('flight/disable',{},'Waiting dispatch cancelled');
 $('fgFlightRTL').onclick=async()=>{if(confirm('Request return to launch for the connected aircraft? Verify aircraft and RC control.'))await action('flight/rtl',{},'RTL requested; verify aircraft response')};
-const micoairPaint=paint;paint=function(){micoairPaint();const status=$('fgSdStatus');if(status)status.textContent=state?.connections?.aircraft?.micoair_sync_status||'idle'};
+const micoairPaint=paint;paint=function(){micoairPaint();const status=$('fgSdStatus'),button=$('fgSdSync'),a=state?.connections?.aircraft;if(status)status.textContent=a?.micoair_sync_status||'idle';if(button)button.disabled=!!a?.photo_syncing};
 playIntro();
 let fgFlightCurrent=null,fgFlightBusy=false,fgModelLoaded=false;
 const fgArchiveExports=['fgFlightExport','fgRouteExport','fgBundleExport','fgPrintFlight'].map($);
