@@ -2,12 +2,20 @@
 -- Select the FIRST SERIALx_PROTOCOL=28 port with serial:find_serial(0).
 -- A NEW positive integer in SCR_USER1 requests one image. 0 re-arms a retry.
 -- Files: APM/scripts/FG_000001.jpg and FG_000001.json.
+-- Experimental profiles must be matched to ESP FG_PROFILE. Ground only.
+-- 0 baseline; 1=230400; 2=460800; 3=921600; 4=921600 optimized.
+local PROFILE = 0
+local BENCH_ONLY = true
+local profiles = {{115200,192,20,128,256}, {230400,192,20,128,256},
+                  {460800,192,20,128,256}, {921600,192,20,128,256},
+                  {921600,384,5,448,512}}
+local config = assert(profiles[PROFILE+1], "invalid FG profile")
+local BAUD, CHUNK, POLL_MS, RX_LIMIT, VERIFY_LIMIT = table.unpack(config)
 local port = assert(serial:find_serial(0), "FGCAM: no Scripting UART")
-port:begin(115200)
+port:begin(BAUD)
 port:set_flow_control(0)
 
 local MAX_BYTES = 1500000
-local CHUNK = 192
 local TIMEOUT = 5000
 local state, seq, length, offset = "idle", 0, 0, 0
 local expected_hash_text, expected_hi, expected_lo = "0", 0, 0
@@ -27,6 +35,8 @@ local auto_seq, auto_seen, auto_inflight, last_auto_index, auto_attempts = 1, -1
 local hold_enter_ms = 0
 local capture_trigger, capture_item = "manual", nil
 local last_ready = 0
+local profile_ok, info_pending = false, false
+local info_deadline, started_ms, ready_ms, written_ms = 0, 0, 0, 0
 
 local function now() return millis():tofloat() end
 local function say(msg, severity) gcs:send_text(severity or 6, "FGCAM: " .. msg) end
@@ -115,6 +125,7 @@ local function start_capture(new_seq, rotate)
     end
   end
   seq, state, offset, line = new_seq, "ready", 0, ""
+  started_ms, ready_ms, written_ms = now(), 0, 0
   location_data = nil
   if not send("FG1 CAP " .. seq) then failed("UART TX")
   else deadline = now() + TIMEOUT; say("request " .. seq); return true end
@@ -139,7 +150,12 @@ local function metadata()
     '  "width_px": ' .. width .. ',',
     '  "height_px": ' .. height .. ',',
     '  "jpeg_quality_setting": 10,',
-    '  "transport": "UART0 115200 -> MicoAir SD",',
+    '  "transport": "UART0 ' .. BAUD .. ' -> MicoAir SD",',
+    '  "uart_baud": ' .. BAUD .. ',',
+    '  "uart_chunk_bytes": ' .. CHUNK .. ',',
+    '  "capture_ack_ms": ' .. math.floor(ready_ms - started_ms) .. ',',
+    '  "transfer_write_ms": ' .. math.floor(written_ms - ready_ms) .. ',',
+    '  "sd_verify_ms": ' .. math.floor(now() - written_ms) .. ',',
     '  "adler32": ' .. expected_hash_text .. ',',
     '  "esp_uptime_ms_at_ack": ' .. cam_ms .. ',',
     '  "fc_uptime_ms_at_ack": ' .. jnumber(m.fc_uptime_ms) .. ',',
@@ -175,7 +191,7 @@ local function save_metadata()
   deadline = now() + TIMEOUT
 end
 local function verify_step()
-  local ok, chunk = pcall(function() return readback:read(math.min(256, length - read_count)) end)
+  local ok, chunk = pcall(function() return readback:read(math.min(VERIFY_LIMIT, length - read_count)) end)
   if not ok then failed("SD readback error"); return end
   if not chunk or #chunk == 0 then failed("SD readback truncated"); return end
   if read_count == 0 then read_first = chunk:sub(1, 2) end
@@ -211,17 +227,28 @@ local function finish()
   if not ok then failed("SD close: " .. tostring(err)); return end
   readback = io.open(jpg_path, "rb")
   if not readback then failed("SD readback open"); return end
+  written_ms = now()
   state, read_count, read_a, read_b, read_first, read_last = "verify", 0, 1, 0, "", ""
   deadline = now() + TIMEOUT
 end
 local function on_line(s)
+  local baud, chunk, cam_ready, profile = s:match("^FG1 INFO (%d+) (%d+) (%d+) (%d+)$")
+  if info_pending and state == "idle" and baud then
+    info_pending = false
+    profile_ok = tonumber(baud) == BAUD and tonumber(chunk) == CHUNK and
+                 tonumber(cam_ready) == 1 and tonumber(profile) == PROFILE
+    if profile_ok then say("UART profile " .. PROFILE .. " verified handshake " .. BAUD)
+    else say("UART profile mismatch or camera not ready", 3) end
+    return
+  end
   local id, n, w, h, u, hash = s:match("^FG1 READY (%d+) (%d+) (%d+) (%d+) (%d+) (%d+)$")
   if state == "ready" and id and tonumber(id) == seq then
     length, width, height, cam_ms = tonumber(n), tonumber(w), tonumber(h), tonumber(u)
     expected_hash_text = hash
     expected_hi, expected_lo = decimal_u32_halves(hash)
     if not expected_hi then failed("invalid image checksum"); return end
-    if length < 4 or length > MAX_BYTES or width < 1 or height < 1 then failed("invalid JPEG size"); return end
+    if length < 4 or length > MAX_BYTES or width ~= 1600 or height ~= 1200 then failed("invalid JPEG size"); return end
+    ready_ms = now()
     location_data = gps_sample()
     say(string.format("ESP READY %d %dB", seq, length))
     file = io.open(jpg_path, "wb")
@@ -246,12 +273,14 @@ local function on_line(s)
     state = "idle"
     if auto_inflight then auto_seen, auto_inflight = auto_inflight, nil end
     say(string.format("SAVED %d %dB JPG+JSON", seq, length))
+    say(string.format("TIMING %d ack=%d write=%d verify+release=%d ms", seq, math.floor(ready_ms-started_ms), math.floor(written_ms-ready_ms), math.floor(now()-written_ms)))
     return
   end
   if state == "release" and s == "FG1 ERR " .. seq .. " NOFRAME" then
     state = "idle" -- DONE was processed, acknowledgement was lost.
     if auto_inflight then auto_seen, auto_inflight = auto_inflight, nil end
     say(string.format("SAVED %d %dB JPG+JSON", seq, length))
+    say(string.format("TIMING %d ack=%d write=%d verify+release=%d ms", seq, math.floor(ready_ms-started_ms), math.floor(written_ms-ready_ms), math.floor(now()-written_ms)))
     return
   end
   if s:match("^FG1 ERR ") then failed(s:sub(5)) end
@@ -274,7 +303,7 @@ local function on_chunk()
 end
 local function poll_uart()
   -- Read in bounded blocks; per-byte UART calls exceeded the 4.6 VM budget.
-  local count = math.floor(math.min(num(port:available()) or 0, 128))
+  local count = math.floor(math.min(num(port:available()) or 0, RX_LIMIT))
   if count == 0 then return end
   local data = port:readstring(count)
   if not data then
@@ -305,9 +334,22 @@ local function poll_uart()
   end
 end
 local function update()
+  -- Never start or continue bench transfer while armed. No flight commands.
+  if BENCH_ONLY and arming:is_armed() then
+    if state ~= "idle" then failed("bench armed; transfer stopped") end
+    profile_ok, info_pending = false, false
+    return update, 20
+  end
   poll_uart()
+  if not profile_ok and state == "idle" then
+    if now() >= info_deadline then
+      info_pending = send("FG1 INFO")
+      info_deadline = now() + 2000
+    end
+    return update, 20
+  end
   if state == "idle" and now() - last_ready > 30000 then
-    say("ready; onboard holds trigger image")
+    say("ready; SCR_USER1 requests image")
     last_ready = now()
   end
   if state == "verify" then verify_step() end
@@ -336,7 +378,7 @@ local function update()
   end
   -- The camera protocol runs in this Lua VM. Never command capture while the
   -- preceding image is transferring or when the FC is not armed in AUTO.
-  if arming:is_armed() and vehicle:get_mode() == AUTO_MODE and
+  if not BENCH_ONLY and PROFILE == 0 and arming:is_armed() and vehicle:get_mode() == AUTO_MODE and
      mission:num_commands() == AUTO_ITEMS then
     local idx = num(mission:get_current_nav_index())
     if idx and idx >= 3 and idx <= 15 and idx % 2 == 1 and
@@ -390,8 +432,9 @@ local function update()
       end
     end
   end
-  return update, 20
+  return update, POLL_MS
 end
 
-say("ready; onboard holds trigger image")
-return update, 20
+say("bench candidate profile " .. PROFILE .. " baud " .. BAUD)
+return update, POLL_MS
+

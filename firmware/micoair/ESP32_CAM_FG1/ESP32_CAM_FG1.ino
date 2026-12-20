@@ -3,11 +3,17 @@
 #include <cstring>
 #include "board_config.h"
 
-// FG1: one image in PSRAM, transferred in checked 192-byte UART chunks.
+// FG1 UART bench candidate; one retained camera frame, checked chunks.
 // UART0: GPIO3 RX <- MicoAir TX4, GPIO1 TX -> MicoAir RX4, common GND.
 // No Wi-Fi, timers, or debug output on the binary image channel.
-static constexpr uint32_t BAUD = 115200;
-static constexpr size_t CHUNK = 192;
+// Match the Lua PROFILE. 0 baseline, 1..3 speed-only, 4 optimized.
+#ifndef FG_PROFILE
+#define FG_PROFILE 0
+#endif
+static_assert(FG_PROFILE >= 0 && FG_PROFILE <= 4, "invalid FG_PROFILE");
+static constexpr uint32_t BAUD = FG_PROFILE == 0 ? 115200 :
+    FG_PROFILE == 1 ? 230400 : FG_PROFILE == 2 ? 460800 : 921600;
+static constexpr size_t CHUNK = FG_PROFILE == 4 ? 384 : 192;
 static constexpr size_t MAX_JPEG = 1500000;
 static camera_fb_t *held = nullptr;
 static uint32_t heldSeq = 0;
@@ -24,6 +30,7 @@ static uint32_t adler32(const uint8_t *p, size_t n) {
 
 static bool validJpeg(const camera_fb_t *f) {
   return f && f->format == PIXFORMAT_JPEG && f->len >= 4 && f->len <= MAX_JPEG &&
+         f->width == 1600 && f->height == 1200 &&
          f->buf[0] == 0xff && f->buf[1] == 0xd8 &&
          f->buf[f->len - 2] == 0xff && f->buf[f->len - 1] == 0xd9;
 }
@@ -44,7 +51,11 @@ static void sendReady() {
 
 static void command(char *s) {
   unsigned long seq = 0, offset = 0, length = 0;
-  if (strcmp(s, "FG1 PING") == 0) {
+  if (strcmp(s, "FG1 INFO") == 0) {
+    Serial.printf("FG1 INFO %lu %u %u %u\n",
+                  static_cast<unsigned long>(BAUD), static_cast<unsigned>(CHUNK),
+                  ready ? 1 : 0, static_cast<unsigned>(FG_PROFILE));
+  } else if (strcmp(s, "FG1 PING") == 0) {
     Serial.printf("FG1 PONG %u %u\n", ready ? 1 : 0, held ? 1 : 0);
   } else if (sscanf(s, "FG1 CAP %lu", &seq) == 1 && strncmp(s, "FG1 CAP ", 8) == 0 && seq > 0) {
     if (!ready) { Serial.printf("FG1 ERR %lu CAMERA\n", seq); return; }
@@ -142,5 +153,6 @@ void loop() {
       else lineLen = 0;
     }
   }
-  delay(2);
+  delay(FG_PROFILE == 4 ? 1 : 2);
 }
+
