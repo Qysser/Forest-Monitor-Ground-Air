@@ -1,0 +1,108 @@
+import io
+import json
+import struct
+import tempfile
+import unittest
+import zlib
+from pathlib import Path
+
+from PIL import Image
+
+try:
+    from .micoair_photos import FTPClient, FTPError, sync_pairs, verified_pair
+except ImportError:
+    from micoair_photos import FTPClient, FTPError, sync_pairs, verified_pair
+
+
+class MockMAVFTP:
+    def __init__(self, files):
+        self.files = files
+        self.active = None
+        self.client = FTPClient(self.send, lambda: True)
+        self.requests = []
+
+    def send(self, raw):
+        seq, sid, opcode, count, _, _, _, offset = struct.unpack_from('<HBBBBBBI', raw)
+        self.requests.append(opcode)
+        if opcode == 3:
+            records = [f'F{k}\t{len(v)}'.encode() for k,v in sorted(self.files.items())]
+            if offset >= len(records):
+                payload, kind = b'\x06', 129
+            else:
+                payload, kind = b'\0'.join(records[offset:offset+2])+b'\0', 128
+        elif opcode == 4:
+            self.active = self.files[raw[12:12+count].decode().split('/')[-1]]
+            payload, kind = struct.pack('<I', len(self.active)), 128
+        elif opcode == 5:
+            payload, kind = self.active[offset:offset+count], 128
+        elif opcode == 1:
+            self.active = None
+            payload, kind = b'', 128
+        reply = struct.pack('<HBBBBBBI', (seq+1)&65535, sid, kind, len(payload), opcode, 0, 0, offset)+payload
+        self.client.receive(type('Reply', (), {'payload':reply})())
+
+
+def pair():
+    raw=io.BytesIO()
+    Image.new('RGB',(16,16),(50,100,150)).save(raw,format='JPEG')
+    jpg=raw.getvalue()
+    info={'schema':'forestguard.camera.v1','complete':True,'capture_sequence':7,
+          'image':'FG_000007.jpg','bytes':len(jpg),'adler32':zlib.adler32(jpg)&0xffffffff}
+    return jpg,json.dumps(info).encode()
+
+
+class PhotoTests(unittest.TestCase):
+    def test_roundtrip_idempotent_and_no_remote_deletion(self):
+        jpg,meta=pair()
+        remote=MockMAVFTP({'FG_000007.jpg':jpg,'FG_000007.json':meta,'other':b'ignored'})
+        with tempfile.TemporaryDirectory() as root:
+            self.assertEqual(len(sync_pairs(remote.client,root)),1)
+            self.assertEqual(Path(root,'FG_000007.jpg').read_bytes(),jpg)
+            self.assertEqual(sync_pairs(remote.client,root),[])
+            self.assertEqual(set(remote.requests),{1,3,4,5})
+
+    def test_mismatch_refused_without_presenting_photo(self):
+        jpg,meta=pair()
+        with self.assertRaises(FTPError):
+            verified_pair(jpg[:-3]+b'bad',meta,7)
+        bad=MockMAVFTP({'FG_000007.jpg':jpg[:-3]+b'bad','FG_000007.json':meta})
+        with tempfile.TemporaryDirectory() as root:
+            with self.assertRaises(FTPError):sync_pairs(bad.client,root)
+            self.assertFalse(Path(root,'FG_000007.json').exists())
+
+    def test_rotated_remote_slot_preserves_earlier_local_copy(self):
+        jpg,meta=pair()
+        remote=MockMAVFTP({'FG_000007.jpg':jpg,'FG_000007.json':meta})
+        with tempfile.TemporaryDirectory() as root:
+            sync_pairs(remote.client,root)
+            original=Path(root,'FG_000007.jpg').read_bytes()
+            buf=io.BytesIO()
+            Image.new('RGB',(16,16),(200,20,50)).save(buf,format='JPEG')
+            new_jpg=buf.getvalue()
+            info=json.loads(meta);info['bytes']=len(new_jpg);info['adler32']=zlib.adler32(new_jpg)&0xffffffff
+            remote.files['FG_000007.jpg']=new_jpg
+            remote.files['FG_000007.json']=json.dumps(info).encode()
+            changed=sync_pairs(remote.client,root)
+            self.assertEqual(len(changed),1)
+            self.assertEqual(Path(root,'FG_000007.jpg').read_bytes(),original)
+            self.assertEqual(changed[0]['name'],'FG_000007.jpg')
+            self.assertEqual(len(list(Path(root).glob('FG_000007*.jpg'))),2)
+
+
+    def test_sparse_archive_bad_pair_does_not_block_good_pair(self):
+        jpg,meta=pair()
+        remote=MockMAVFTP({'FG_000003.json':meta,'FG_000004.JPG':jpg,
+                           'FG_000006.jpg':jpg,'FG_000006.json':b'{',
+                           'FG_000007.JPG':jpg,'FG_000007.JSON':meta})
+        notices,status=[],[]
+        with tempfile.TemporaryDirectory() as root:
+            saved=sync_pairs(remote.client,root,on_issue=notices.append,on_status=status.append)
+            self.assertEqual([x['name'] for x in saved],['FG_000007.jpg'])
+            self.assertTrue(any('100%' in msg for msg in status))
+            self.assertEqual(len(notices),4)
+            self.assertIn('missing JPG',notices[0])
+            self.assertIn('missing JSON',notices[1])
+            self.assertIn('ID 5: absent',notices[2])
+            self.assertIn('FG_000006',notices[3])
+
+if __name__=='__main__':unittest.main()
