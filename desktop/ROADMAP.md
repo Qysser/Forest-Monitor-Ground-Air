@@ -40,3 +40,7 @@
 - Map patch syntax and repeat-install behavior were tested on a copy of V1.
 - Update archive handling was tested with synthetic releases, valid checksum, invalid checksum, forbidden data paths and preserved local records.
 - Windows shortcut creation, external map loading, real wireless sensor behavior and end-to-end release delivery require device/Windows verification.
+
+## Research coordination — 2026-12-26
+
+See the [shared research roadmap](https://github.com/Qysser/UAV-Forest-Smoke-Classification/blob/main/research/fieldwork-roadmap.md#research-roadmap--2026-12-26-planned-not-implemented) for planned Late Fusion / Decision Fusion, Google Coral feasibility and the proposed multimodal fire-monitoring paper. The production channel remains 1.5.0 at the reviewed manifest; the [image-context 1.5.1 candidate](https://github.com/Qysser/Forest-Monitor-Ground-Air/tree/feature/image-context-v1.5.1) is the existing experimental starting point for FG-02/FG-03/FG-10, not a released or validated fusion system. Prioritize capture provenance, local FIRMS archive inventory and independently labelled evaluation before new decision logic. Keep the visual inference and ground-station flight/battery control separate; no contextual veto of visual smoke alerts, no automatic dispatch decision from unvalidated fusion. No release or code change accompanies this roadmap update.
