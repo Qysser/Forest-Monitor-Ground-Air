@@ -143,6 +143,9 @@ def verified_pair(jpg, metadata, sequence):
         if frame.format != 'JPEG' or frame.width * frame.height > 12_000_000:
             raise FTPError('Invalid JPEG dimensions or format')
         frame.load()
+        if 'width_px' in info or 'height_px' in info:
+            if (info.get('width_px'),info.get('height_px')) != frame.size:
+                raise FTPError('JPEG dimensions disagree with JSON')
     return info
 
 
@@ -152,9 +155,9 @@ def check_camera_script(client, entries):
     if name:
         script = client.download(name, entries[name], 32768)
         normalized = script.replace(b'\r\n', b'\n').strip()
-        if hashlib.sha256(normalized).hexdigest() == 'e87d07b52b28d17967abe8b05f190c4fc708c3fd35916843f9be890a6c6d94a5':
+        if hashlib.sha256(normalized).hexdigest() == '196313533fad821cade0e80151aa303806eeb6478239030dd365a790a1b5a695':
             return
-    raise FTPError('Manual Lua version not confirmed. No trigger sent. Archive download is still available.')
+    raise FTPError('DYN2 bench Lua version not confirmed. No trigger sent. Archive download is still available.')
 
 
 def next_sequence(entries, destination, current):
