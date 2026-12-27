@@ -119,41 +119,69 @@ class GroundTest(unittest.TestCase):
         self.owner.parameters['SCR_USER1']=7
         for armed,deadline in [(True,5),(False,-1)]:
             self.owner.armed=armed
-            self.owner.photo_commands.put((time.monotonic()+deadline,8,7))
+            self.owner.photo_commands.put((time.monotonic()+deadline,'SCR_USER1',8,7))
             self.owner.service_photo_command()
         self.conn.mav.param_set_send.assert_not_called()
 
-    @patch('forestguard.check_camera_script')
-    def test_one_trigger_then_only_new_pair(self,check):
+    def mock_camera(self, completion='SAVED'):
+        import io,zlib
+        from PIL import Image
         o=self.owner
-        def param(value):
-            o.receive(SimpleNamespace(get_type=lambda:'PARAM_VALUE',param_id=b'SCR_USER1',param_value=value),time.monotonic())
-        self.conn.mav.param_request_read_send.side_effect=lambda *a:param(7)
+        params={b'SCR_USER1':7,b'SCR_USER2':192,b'SCR_USER3':0}
+        def param(key,value):
+            o.receive(SimpleNamespace(get_type=lambda:'PARAM_VALUE',param_id=key,param_value=value),time.monotonic())
+        self.conn.mav.param_request_read_send.side_effect=lambda *a:param(a[2],params[a[2]])
         def send(system,component,key,value,kind):
-            self.assertEqual((key,value,kind),(b'SCR_USER1',8.,9))
-            param(8)
-            jpg,meta=pair()
-            self.ftp.files.update({'FG_000008.jpg':jpg,'FG_000008.json':json.dumps(
-                dict(json.loads(meta),capture_sequence=8,image='FG_000008.jpg')).encode()})
-            for text in ['FGCAM: SAVED 7 12B JPG+JSON','FGCAM: ESP READY 8 123B','FGCAM: SAVED 8 123B JPG+JSON']:
+            params[key]=value
+            param(key,value)
+            if key!=b'SCR_USER1':return
+            self.assertEqual(params[b'SCR_USER2'],512)
+            self.assertEqual(params[b'SCR_USER3'],3)
+            seq=int(value);raw=io.BytesIO()
+            Image.new('RGB',(1024,768),(50,100,150)).save(raw,format='JPEG')
+            jpg=raw.getvalue()
+            meta={'schema':'forestguard.camera.v1','complete':True,'capture_sequence':seq,
+                  'image':f'FG_{seq:06d}.jpg','bytes':len(jpg),'adler32':zlib.adler32(jpg)&0xffffffff,
+                  'width_px':1024,'height_px':768,'resolution_id':3,'uart_chunk_bytes':512}
+            self.ftp.files.update({f'FG_{seq:06d}.jpg':jpg,f'FG_{seq:06d}.json':json.dumps(meta).encode()})
+            for text in ['FGCAM: SAVED 7 12B JPG+JSON',f'FGCAM: ESP READY {seq} 123B',
+                         f'FGCAM: {completion} {seq} 123B JPG+JSON']:
                 o.receive(SimpleNamespace(get_type=lambda:'STATUSTEXT',text=text),time.monotonic())
         self.conn.mav.param_set_send.side_effect=send
-        self.app.sync_micoair_photos(capture=True)
+
+    @patch('forestguard.check_camera_script')
+    def test_two_serial_captures(self,check):
+        self.mock_camera()
+        self.app.sync_micoair_photos(capture=True,options={'count':2})
         with self.assertRaises(ValueError):self.app.sync_micoair_photos(capture=True)
         self.wait_done()
-        self.conn.mav.param_set_send.assert_called_once()
-        self.assertIn('FG_000008.jpg captured and verified',self.app.micoair_sync_status)
-        self.assertEqual([x['name'] for x in self.app.micoair_photos()],['FG_000008.jpg'])
+        calls=[c.args for c in self.conn.mav.param_set_send.call_args_list if c.args[2]==b'SCR_USER1']
+        self.assertEqual([c[3] for c in calls],[8.,9.])
+        self.assertIn('Complete: 2 capture(s)',self.app.micoair_sync_status)
+        self.assertFalse(self.app.camera_uncertain.exists())
+        self.assertEqual(self.app.camera_applied['image'],9)
+
+    @patch('forestguard.check_camera_script')
+    def test_sd_saved_without_release_stops_burst(self,check):
+        self.mock_camera('SD SAVED')
+        self.app.sync_micoair_photos(capture=True,options={'count':2})
+        self.wait_done()
+        calls=[c.args for c in self.conn.mav.param_set_send.call_args_list if c.args[2]==b'SCR_USER1']
+        self.assertEqual(len(calls),1)
+        self.assertTrue(self.app.camera_uncertain.exists())
+        with self.assertRaises(ValueError):self.app.sync_micoair_photos(capture=True)
 
     @patch('forestguard.check_camera_script')
     def test_disconnect_no_repeat(self,check):
-        o=self.owner
-        def disconnect(*args):
-            self.app.aircraft_stop.set()
-        self.conn.mav.param_request_read_send.side_effect=disconnect
+        self.conn.mav.param_set_send.side_effect=lambda *a:self.app.aircraft_stop.set()
         self.app.sync_micoair_photos(capture=True)
         self.wait_done()
-        self.assertIn('No trigger sent',self.app.micoair_sync_status)
+        self.assertIn('readback unconfirmed',self.app.micoair_sync_status)
+        self.assertFalse(any(c.args[2]==b'SCR_USER1' for c in self.conn.mav.param_set_send.call_args_list))
+
+    def test_invalid_options(self):
+        for opts in ({'resolution':7},{'chunk':1024},{'count':21},{'count':True}):
+            with self.assertRaises(ValueError):self.app.sync_micoair_photos(capture=True,options=opts)
         self.conn.mav.param_set_send.assert_not_called()
 
 
