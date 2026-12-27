@@ -11,8 +11,277 @@ from ctypes import wintypes
 from urllib.parse import urlsplit, parse_qs, urlencode
 from weather_collector import initialize, refresh_for_event
 from sensor_registry import SensorRegistry
+# BEGIN INLINE MICOAIR; matches micoair_photos.py
+"""Download verified camera captures from ArduPilot SD over the existing MAVLink link.
 
-# BEGIN OFFLINE POSTFLIGHT (no MAVLink transport)
+The caller owns the serial port. Feed FTP replies to ``receive`` and send queued
+requests on that same owner thread; the transfer worker never reads the port.
+"""
+import json
+import hashlib
+import os
+import queue
+import re
+import struct
+import threading
+import time
+import zlib
+from pathlib import Path
+
+from PIL import Image
+
+
+DIRECTORY = 'APM/scripts'
+NAME = re.compile(r'FG_([0-9]{6})\.(jpg|json)\Z', re.ASCII | re.I)
+MAX_IMAGE = 1_500_000
+MAX_JSON = 16_384
+
+
+class FTPError(RuntimeError):
+    pass
+
+
+class FTPClient:
+    """Stop-and-wait MAVFTP client; transport callbacks are serviced by MAVLink owner."""
+    def __init__(self, send, permitted, directory=DIRECTORY):
+        self.send = send
+        self.directory=directory
+        self.permitted = permitted
+        self.replies = queue.Queue(maxsize=32)
+        self.seq = int(time.monotonic() * 1000) & 65535
+        self.session = 0
+
+    def receive(self, message):
+        try:
+            self.replies.put_nowait(bytes(message.payload))
+        except queue.Full:
+            pass
+
+    def request(self, opcode, data=b'', offset=0, size=None, session=None):
+        if not self.permitted():
+            raise FTPError('Aircraft armed or disconnected; photo sync stopped')
+        if len(data) > 239 or (size is not None and not 0 <= size <= 239):
+            raise ValueError('Invalid FTP payload')
+        self.seq = (self.seq + 2) & 65535
+        seq = self.seq
+        sid = self.session if session is None else session
+        packet = struct.pack('<HBBBBBBI', seq, sid, opcode,
+                             len(data) if size is None else size, 0, 0, 0, offset) + data
+        for attempt in range(3):
+            self.send(packet.ljust(251, b'\0'))
+            end = time.monotonic() + 2.5
+            while time.monotonic() < end:
+                if not self.permitted():
+                    raise FTPError('Aircraft armed or disconnected; photo sync stopped')
+                try:
+                    raw = self.replies.get(timeout=min(.2, max(.001, end-time.monotonic())))
+                except queue.Empty:
+                    continue
+                if len(raw) < 12:
+                    continue
+                number, response_sid, response_op, count, req_op, _, _, reply_offset = struct.unpack_from('<HBBBBBBI', raw)
+                if number != (seq + 1) & 65535 or req_op != opcode or response_op not in (128, 129):
+                    continue
+                if count > 239 or len(raw) < 12 + count:
+                    raise FTPError('Malformed FTP reply')
+                body = raw[12:12+count]
+                if response_op == 129:
+                    return response_sid, None, body[0] if body else -1, reply_offset
+                return response_sid, body, 0, reply_offset
+        raise FTPError(f'No FTP reply for operation {opcode} after {attempt+1} attempts')
+
+    def listing(self):
+        entries = {}
+        offset = 0
+        for _ in range(10000):
+            _, body, error, _ = self.request(3, self.directory.encode('ascii'), offset=offset)
+            if error == 6:  # EOF
+                return entries
+            if error or body is None:
+                raise FTPError(f'Listing failed: {error}')
+            names = [entry for entry in body.split(b'\0') if entry]
+            if not names:
+                raise FTPError('Empty directory page without EOF')
+            for entry in names:
+                if not entry.startswith(b'F'):
+                    continue
+                try:
+                    filename, size = entry[1:].decode('ascii').split('\t', 1)
+                    if NAME.fullmatch(filename) or filename.lower() == 'fg_camera_sd.lua':
+                        entries[filename] = int(size)
+                except (ValueError, UnicodeDecodeError):
+                    continue
+            offset += len(names)
+        raise FTPError('Directory listing exceeds page limit')
+
+    def download(self, name, expected_size, max_size, progress=None):
+        if not (NAME.fullmatch(name) or name.lower() == 'fg_camera_sd.lua') or not 0 < expected_size <= max_size:
+            raise FTPError('Invalid remote photo or size')
+        remote = (self.directory + '/' + name).encode('ascii')
+        sid, body, error, _ = self.request(4, remote, session=0)
+        if error or body is None or len(body) != 4:
+            raise FTPError(f'Opening {name} failed: {error}')
+        length = struct.unpack('<I', body)[0]
+        self.session = sid
+        try:
+            if length != expected_size:
+                raise FTPError(f'{name} changed during listing')
+            output = bytearray()
+            while len(output) < length:
+                pos = len(output)
+                _, part, error, reply_offset = self.request(5, offset=pos, size=min(239, length-pos))
+                if error or not part or reply_offset != pos or len(part) > length-pos:
+                    raise FTPError(f'Incomplete {name} at byte {pos}: {error}')
+                output.extend(part)
+                if progress:
+                    progress(len(output), length)
+            return bytes(output)
+        finally:
+            try:
+                self.request(1)
+            finally:
+                self.session = 0
+
+
+def verified_pair(jpg, metadata, sequence):
+    if len(jpg) < 4 or len(jpg) > MAX_IMAGE or not jpg.startswith(b'\xff\xd8') or not jpg.endswith(b'\xff\xd9'):
+        raise FTPError('Invalid JPEG markers or size')
+    if not 0 < len(metadata) <= MAX_JSON:
+        raise FTPError('Invalid JSON size')
+    info = json.loads(metadata)
+    if (not isinstance(info, dict) or info.get('schema') != 'forestguard.camera.v1' or info.get('complete') is not True
+            or info.get('capture_sequence') != sequence or info.get('image') != f'FG_{sequence:06d}.jpg'
+            or info.get('bytes') != len(jpg) or info.get('adler32') != zlib.adler32(jpg) & 0xffffffff):
+        raise FTPError('Camera metadata does not match JPEG')
+    import io
+    with Image.open(io.BytesIO(jpg)) as frame:
+        if frame.format != 'JPEG' or frame.width * frame.height > 12_000_000:
+            raise FTPError('Invalid JPEG dimensions or format')
+        frame.load()
+        if 'width_px' in info or 'height_px' in info:
+            if (info.get('width_px'),info.get('height_px')) != frame.size:
+                raise FTPError('JPEG dimensions disagree with JSON')
+    return info
+
+
+def check_camera_script(client, entries):
+    """Require an exact known bridge; flight dispatch requires the arrival version."""
+    name = next((n for n in entries if n.lower() == 'fg_camera_sd.lua'), None)
+    if name:
+        script = client.download(name, entries[name], 32768)
+        normalized = script.replace(b'\r\n', b'\n').strip()
+        digest=hashlib.sha256(normalized).hexdigest()
+        if digest == '386c545bd333cb0e23d3ddcf130eb00ddb50033b21d791de33cb4c9b1492d03e':return 'flight'
+        if digest == '196313533fad821cade0e80151aa303806eeb6478239030dd365a790a1b5a695':return 'bench'
+    raise FTPError('DYN2 Lua version not confirmed. No trigger sent. Archive download is still available.')
+
+
+def next_sequence(entries, destination, current):
+    ids = [int(m[1]) for n in entries if (m := NAME.fullmatch(n))]
+    ids.extend(int(m[1]) for f in Path(destination).glob('FG_*')
+               if (m := re.match(r'FG_([0-9]{6})[_.]', f.name)))
+    if not 0 <= current < 999999 or int(current) != current or max(ids, default=0) >= 999999:
+        raise FTPError('Cannot allocate a fresh SCR_USER1 photo ID')
+    return max([int(current), *ids]) + 1
+
+
+def sync_pairs(client, destination, on_saved=None, max_pairs=2300, *,
+               on_status=None, on_issue=None, only=None):
+    """Verify whole pairs before publishing. Report gaps without assuming capture failure."""
+    destination = Path(destination)
+    entries = client.listing()
+    names = {n.lower(): n for n in entries if NAME.fullmatch(n)}
+    ids = sorted({int(n[3:9]) for n in names})[-max_pairs:] if only is None else [only]
+    previous = None
+    imported = []
+    for index, sequence in enumerate(ids, 1):
+        if on_issue and previous is not None and sequence > previous + 1:
+            gap = str(previous + 1) if sequence == previous + 2 else f'{previous+1}-{sequence-1}'
+            on_issue(f'ID {gap}: absent from SD listing')
+        previous = sequence
+        stem = f'FG_{sequence:06d}'
+        jpg_name, json_name = stem+'.jpg', stem+'.json'
+        remote_jpg, remote_json = names.get(jpg_name.lower()), names.get(json_name.lower())
+        if not remote_jpg or not remote_json:
+            reason = 'missing JSON' if remote_jpg else ('missing JPG' if remote_json else 'absent from SD listing')
+            if on_issue:
+                on_issue(f'{stem}: {reason}')
+            continue
+        label = f'[{index}/{len(ids)}] {stem}'
+        if on_status:
+            on_status(label + ' checking metadata')
+        jpg_path, json_path = destination/jpg_name, destination/json_name
+        if not (0 < entries[remote_json] <= MAX_JSON and 0 < entries[remote_jpg] <= MAX_IMAGE):
+            if not on_issue:
+                raise FTPError('Invalid remote photo or size')
+            on_issue(f'{stem}: invalid file size')
+            continue
+        metadata = client.download(remote_json, entries[remote_json], MAX_JSON)
+        try:
+            info = json.loads(metadata)
+            if not isinstance(info, dict):
+                raise ValueError('invalid JSON object')
+            if info.get('complete') is not True:
+                if on_issue:
+                    on_issue(f'{stem}: JSON not marked complete')
+                continue
+            if info.get('bytes') != entries[remote_jpg]:
+                raise FTPError('JPG size differs from JSON')
+            if jpg_path.exists() and json_path.exists() and json_path.read_bytes() == metadata:
+                verified_pair(jpg_path.read_bytes(), metadata, sequence)
+                continue
+        except (ValueError, FTPError, OSError, Image.DecompressionBombError) as exc:
+            if not on_issue:
+                raise
+            on_issue(f'{stem}: {exc}')
+            continue
+
+        def progress(done, total):
+            if on_status:
+                on_status(f'{label} downloading {done*100//total}% ({done}/{total} B)')
+
+        jpg = client.download(remote_jpg, entries[remote_jpg], MAX_IMAGE, progress=progress)
+        try:
+            verified_pair(jpg, metadata, sequence)
+        except (ValueError, FTPError, OSError, Image.DecompressionBombError) as exc:
+            if not on_issue:
+                raise
+            on_issue(f'{stem}: {exc}')
+            continue
+        if jpg_path.exists() or json_path.exists():
+            suffix=hashlib.sha256(jpg+metadata).hexdigest()[:16]
+            jpg_path, json_path = destination/(stem+'_'+suffix+'.jpg'), destination/(stem+'_'+suffix+'.json')
+            if jpg_path.exists() and json_path.exists():
+                verified_pair(jpg_path.read_bytes(),json_path.read_bytes(),sequence)
+                continue
+        destination.mkdir(parents=True, exist_ok=True)
+        # A partial transfer is never presented as a completed photo.
+        for path, data in ((jpg_path, jpg), (json_path, metadata)):
+            if path.exists() and path.read_bytes() != data:
+                raise FTPError(f'Local collision: {path.name}')
+            temporary = path.with_suffix(path.suffix+'.partial')
+            with temporary.open('wb') as stream:
+                stream.write(data)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(temporary, path)
+        imported.append({'name': jpg_name, 'metadata': info})
+        if on_saved:
+            if on_status:
+                on_status(label + ' verified, importing')
+            on_saved(jpg_path, info)
+    return imported
+# END INLINE MICOAIR
+CAMERA_RESOLUTIONS = {0:(1600,1200),1:(1280,1024),2:(1280,720),3:(1024,768),4:(800,600),5:(640,480),6:(320,240)}
+CAMERA_CHUNKS = (192,256,384,512)
+def camera_request_options(data):
+    options = tuple(data.get(k,v) for k,v in (('resolution',3),('chunk',512),('count',1)))
+    r,c,n = options
+    if any(type(x) is not int for x in options) or r not in CAMERA_RESOLUTIONS or c not in CAMERA_CHUNKS or not 1<=n<=20:
+        raise ValueError('Invalid camera resolution, chunk or count (1–20)')
+    return options
+
+# BEGIN INLINE POSTFLIGHT; regenerate from flight_archive.py before each release
 """Read-only post-flight evidence archive. No flight commands or parameter changes."""
 import base64, csv, hashlib, io, json, math, os, re, struct, time, zipfile
 from datetime import datetime, timedelta, timezone
@@ -139,8 +408,51 @@ def analyse_bin(data):
         'closest_recorded_s1_m':min((dist({'Lat':target['lat'],'Lng':target['lon']},g) for g in gps),default=None) if target else None,
         'route':[{'elapsed_s':(r['TimeUS']-lo)/1e6,'lat':r['Lat'],'lon':r['Lng'],'break_before':i>0 and r['TimeUS']-gps[i-1]['TimeUS']>2000000} for i,r in enumerate(gps)]}
     return result
-def context(app,r):
-    result={'weather':None,'visual_session':None,'sensor_events':None,'note':'No verified per-image or per-sensor flight attribution.'}
+def airborne_context(app, ident, metrics):
+    """Read an optional post-flight environmental sensor log; never controls aircraft."""
+    result={'status':'missing','accepted':0,'rejected':0,'measurements':[],
+            'scope':'airborne environmental records supplied by a sensor; not regional weather'}
+    if not ident or not re.fullmatch(r'[a-f0-9]{64}',ident):return result
+    path=app.folder/'airborne_samples'/(ident+'.jsonl')
+    if not path.is_file():return result
+    try:
+        if path.is_symlink() or path.parent.is_symlink():raise ValueError('Symbolic link not allowed')
+        with path.open('rb') as stream:raw=stream.read(2*1024*1024+1)
+        if len(raw)>2*1024*1024:raise ValueError('Environmental log exceeds 2 MiB limit')
+        result['source_sha256']=hashlib.sha256(raw).hexdigest()
+        start=datetime.fromisoformat(metrics['start_utc']);end=datetime.fromisoformat(metrics['end_utc'])
+        if start.tzinfo is None or end.tzinfo is None:raise ValueError('Flight UTC unavailable')
+        groups={};seen=set();quality={}
+        for line in raw.decode('utf-8-sig').splitlines():
+            if not line.strip():continue
+            try:
+                x=json.loads(line)
+                if x['schema_version']!=1 or x['flight_id']!=ident:raise ValueError()
+                stamp=datetime.fromisoformat(x['timestamp_utc'].replace('Z','+00:00'))
+                if stamp.tzinfo is None or not start<=stamp<=end:raise ValueError()
+                sensor=x['sensor_id'];rid=x['record_id'];name=x['measurement'];unit=x['unit'];q=x['quality']
+                if not all(isinstance(v,str) and re.fullmatch(r'[A-Za-z0-9_.-]{1,64}',v) for v in (sensor,rid,name)):raise ValueError()
+                if not isinstance(unit,str) or not 1<=len(unit)<=24 or not unit.isprintable():raise ValueError()
+                if q not in ('valid','uncalibrated','invalid'):raise ValueError()
+                v=x['value']
+                if isinstance(v,bool) or not isinstance(v,(int,float)) or not math.isfinite(v):raise ValueError()
+                if q=='valid' and (not isinstance(x.get('calibration_id'),str) or not x['calibration_id'].strip()):raise ValueError()
+                if (sensor,rid) in seen:raise ValueError()
+                seen.add((sensor,rid));result['accepted']+=1;quality[q]=quality.get(q,0)+1
+                if q=='valid':
+                    g=groups.setdefault((name,unit),{'count':0,'min':v,'max':v})
+                    g['count']+=1;g['min']=min(g['min'],v);g['max']=max(g['max'],v)
+            except (KeyError,ValueError,TypeError,AttributeError,OverflowError):
+                result['rejected']+=1
+        result['quality_counts']=quality
+        result['measurements']=[{'measurement':n,'unit':u,**g} for (n,u),g in sorted(groups.items())]
+        result['status']='review_required' if result['rejected'] or not result['accepted'] else 'available'
+    except (OSError,ValueError,TypeError,KeyError,UnicodeError) as e:
+        result['status']='review_required';result['reason']=str(e)
+    return result
+
+def context(app,r,ident=None):
+    result={'weather':None,'visual_session':None,'sensor_events':None,'airborne_environment':airborne_context(app,ident,r),'note':'No verified per-image or per-sensor flight attribution.'}
     if not r.get('start_utc') or not r.get('end_utc'):return result
     try:
         # Match only an operation whose interval contains the whole flight. Never label session images as sortie images.
@@ -173,6 +485,9 @@ def narrative(r,c):
     if r.get('gcs_failsafe_message'):lines.append('GCS failsafe message recorded; investigate the communications link.')
     if c['weather']:lines.append('Regional weather available; not airborne measurements.')
     else:lines.append('No verified matching pre-flight weather sample.')
+    air=c.get('airborne_environment',{})
+    if air.get('status')=='missing':lines.append('No airborne environmental sensor log linked.')
+    elif air:lines.append('Airborne sensor log: %s; %d accepted, %d rejected. Calibrated observations: %s.'%(air['status'],air['accepted'],air['rejected'],json.dumps(air['measurements'],ensure_ascii=False)))
     lines.append('Visual evidence is session-level only unless separately verified. No fire, safety or reliability conclusion from this report.')
     return '\n'.join(lines)
 class _NoRedirect(HTTPRedirectHandler):
@@ -183,6 +498,8 @@ def ai_narrative(report,model):
     facts={k:v for k,v in report['metrics'].items() if k not in ('route','planned_points','start_utc','end_utc')}
     weather=report['context'].get('weather')
     if weather:facts['regional_weather']={k:v for k,v in weather.items() if k not in ('sensor_id','observed_utc','retrieved_utc')}
+    air=report['context'].get('airborne_environment',{})
+    if air.get('status')=='available':facts['airborne_environment']={'measurements':air['measurements'],'quality_counts':air.get('quality_counts',{})}
     facts['visual_attribution']='not verified per flight'
     prompt='Interpret these verified measurements in a concise engineering report. Do not invent data, recommend flight commands or claim fire detection. Explain uncertainty and missing evidence. Facts: '+json.dumps(facts,allow_nan=False)
     body=json.dumps({'model':model,'prompt':prompt,'stream':False,'options':{'temperature':0}}).encode()
@@ -194,7 +511,7 @@ def ai_narrative(report,model):
 class FlightArchive:
     def __init__(self,app):
         self.app=app;self.root=app.folder/'flight_archive';self.root.mkdir(exist_ok=True)
-        self.status='Local flight archive ready; import original BIN logs (automatic transfer pending validation)'
+        self.status='Idle; awaiting disarmed aircraft or BIN import'
         self.config=self.root/'config.json';self.auto_model=''
         try:
             self.auto_model=str(json.loads(self.config.read_text(encoding='utf-8')).get('model',''))
@@ -226,7 +543,7 @@ class FlightArchive:
                 return previous
         try:r=analyse_bin(data)
         except Exception as e:r={'status':'review_required','reason':str(e),'route':[]}
-        c=context(self.app,r)
+        c=context(self.app,r,ident)
         report={'id':ident,'source':source,'remote':remote,'bytes':len(data),'metrics':r,'context':c,'report_engine':'deterministic','report':narrative(r,c)}
         with self.app.lock:
             self.save_json(folder/'report.json',report)
@@ -288,7 +605,7 @@ class FlightArchive:
         return output.getvalue()
     def enrich(self,d):
         with self.app.lock:
-            r=self.get(d['id']);r['context']=context(self.app,r['metrics']);r['report']=narrative(r['metrics'],r['context']);r['report_engine']='deterministic';r.pop('ai_report',None);r.pop('ai_error',None)
+            r=self.get(d['id']);r['context']=context(self.app,r['metrics'],r['id']);r['report']=narrative(r['metrics'],r['context']);r['report_engine']='deterministic';r.pop('ai_report',None);r.pop('ai_error',None)
             model=str(d.get('model','')).strip()
             self.save_json(self.path(r['id'])/'report.json',r)
         if model:
@@ -304,7 +621,66 @@ class FlightArchive:
                 if json.loads(p.read_text(encoding='utf-8')).get('remote')==remote and (p.parent/'original.bin').is_file() and (p.parent/'original.bin').stat().st_size==remote['size']:return True
             except (OSError,ValueError):continue
         return False
-# END OFFLINE POSTFLIGHT
+
+class LogRecovery:
+    """Nonblocking read-only MAVLink client; owned exclusively by existing serial thread."""
+    def __init__(self,archive,owner):
+        self.archive=archive;self.owner=owner;self.state='idle';self.next=0;self.stable=0;self.entries={};self.todo=[];self.remote=None;self.buf=None;self.offset=0;self.deadline=0;self.retries=0;self.was_safe=False
+    def send(self,name,*args):
+        getattr(self.owner.c.mav,name)(self.owner.system,self.owner.component,*args)
+    def cancel(self,reason='Paused'):
+        if self.state!='idle':
+            try:self.send('log_request_end_send')
+            except Exception:pass
+            self.archive.status=reason
+        self.state='idle';self.buf=None;self.todo=[];self.remote=None;self.next=time.monotonic()+15
+    def request_chunk(self,now):
+        self.chunk_end=min(self.offset+90*32,len(self.buf))
+        self.send('log_request_data_send',self.remote['id'],self.offset,self.chunk_end-self.offset);self.deadline=now+3
+    def begin_next(self,now):
+        while self.todo:
+            entry=self.todo.pop(0)
+            if self.archive.known(entry):continue
+            self.remote=entry;self.buf=bytearray(entry['size']);self.offset=0;self.retries=0;self.state='data';self.request_chunk(now);return
+        self.cancel('Post-flight log check finished; analysis queued as needed');self.next=float('inf')
+    def receive(self,m,now):
+        kind=m.get_type()
+        if self.state=='list' and kind=='LOG_ENTRY':
+            if 0<int(m.size)<=MAX_LOG:
+                self.entries[int(m.id)]={'system':self.owner.system,'id':int(m.id),'time_utc':int(m.time_utc),'size':int(m.size)}
+            self.last=int(m.last_log_num);self.deadline=now+2
+            if int(m.num_logs)==0:self.cancel('No onboard logs reported');self.next=float('inf')
+        elif self.state=='data' and kind=='LOG_DATA' and int(m.id)==self.remote['id']:
+            # Accept only next contiguous data. Out-of-order packets are re-requested from first gap.
+            offset=int(m.ofs);n=int(m.count)
+            if offset!=self.offset or not 0<n<=90 or offset+n>len(self.buf):return
+            self.buf[offset:offset+n]=bytes(m.data[:n]);self.offset+=n;self.deadline=now+3;self.retries=0
+            self.archive.status='Receiving log %s: %s/%s bytes'%(m.id,self.offset,len(self.buf))
+            if self.offset==len(self.buf):
+                data=bytes(self.buf);remote=self.remote
+                self.owner.app.pool.submit(self.archive.accept_recovered,data,remote)
+                self.buf=None;self.begin_next(now)
+            elif self.offset>=self.chunk_end:self.request_chunk(now)
+    def tick(self,now,safe):
+        if not safe:
+            if self.state!='idle':self.cancel('Paused: aircraft not confirmed idle/disarmed')
+            self.stable=0;self.was_safe=False;return
+        if not self.was_safe:self.stable=now;self.next=now+5;self.was_safe=True
+        if now-self.stable<5:return
+        if self.state=='idle' and now>=self.next:
+            self.entries={};self.last=0;self.state='list';self.deadline=now+3
+            self.send('log_request_list_send',0,65535);self.archive.status='Checking onboard log directory'
+        elif self.state=='list' and now>=self.deadline:
+            # Latest five entries, wrap-aware. Older logs can be imported manually.
+            self.todo=sorted(self.entries.values(),key=lambda x:(self.last-x['id'])%65536)[:5]
+            if not self.entries:
+                self.cancel('No eligible log entries received; will retry');self.next=now+60
+            else:self.begin_next(now)
+        elif self.state=='data' and now>=self.deadline:
+            self.retries+=1
+            if self.retries>4:self.cancel('Log transfer incomplete; automatic retry after idle period')
+            else:self.request_chunk(now)
+# END INLINE POSTFLIGHT
 
 ROOT=Path(__file__).resolve().parent
 DATA=ROOT/'data'
@@ -482,14 +858,15 @@ def loop_points(center=S1):
 
 def build_plan(origin, target=S1, hold_seconds=0, altitude_m=TAKEOFF_M):
     """ArduPilot reserves seq 0 for HOME; first executable item is TAKEOFF at seq 1."""
-    if not 0 <= hold_seconds <= 30:
-        raise ValueError('Hold must be between 0 and 30 seconds')
+    if not 0 <= hold_seconds <= 90:
+        raise ValueError('Hold must be between 0 and 90 seconds')
     if not math.isfinite(altitude_m) or not 8 <= altitude_m <= 30:
         raise ValueError('Mission altitude must be 8–30 m')
-    return [('HOME', origin, 0.0), ('TAKEOFF', origin, altitude_m),
-            ('WAYPOINT', target, altitude_m)] + ([('HOLD', target, altitude_m)] if hold_seconds else []) + [
-        ('WAYPOINT', point, altitude_m) for point in loop_points(target)
-    ] + [('RTL', (0.0,0.0), 0.0)]
+    points=[target]+loop_points(target)
+    return ([('HOME', origin, 0.0), ('TAKEOFF', origin, altitude_m)] +
+            [item for point in points for item in (('WAYPOINT',point,altitude_m),
+                                                    ('HOLD',point,altitude_m))] +
+            [('RTL',(0.0,0.0),0.0)])
 
 
 class FieldMission:
@@ -510,6 +887,7 @@ class FieldMission:
         self.ground_cancel_until = 0.0
         self.last_ground_disarm = 0.0
         self.camera_result = queue.Queue(maxsize=1)
+        self.camera_plan=None;self.camera_ack=False;self.config_queue=[];self.config_read=False;self.config_name=None
 
     def transition(self, state, now, timeout=12):
         self.state, self.deadline = state, now+timeout
@@ -521,12 +899,14 @@ class FieldMission:
 
     def fail(self, reason, now):
         failed_state=self.state
+        if self.camera_plan and not self.o.armed:
+            self.o.c.mav.param_set_send(self.o.system,self.o.component,b'SCR_USER5',0.,self.M.MAV_PARAM_TYPE_REAL32)
         self.o.log('Field mission stopped: '+reason)
         self.o.event('real_mission_end',result='REFUSED/ABORTED',reason=reason)
         if failed_state in ('WAIT_ARM','WAIT_HOME','WAIT_AUTO'):
             self.ground_cancel_until=now+15
         if self.o.armed and self.state not in ('MONITOR', 'IDLE'):
-            if (self.o.relative_alt is not None and self.o.relative_alt>1.5):
+            if (self.o.relative_alt is None or abs(self.o.relative_alt)>1.5 or now-self.o.global_at>=3):
                 modes=self.o.c.mode_mapping() or {}
                 if 'RTL' in modes:self.o.c.mav.set_mode_send(self.o.system,1,modes['RTL'])
                 self.o.log('Aircraft may be airborne: RTL requested; no airborne disarm sent.')
@@ -537,7 +917,7 @@ class FieldMission:
         self.o.emit('busy',False)
         self.transition('IDLE',now)
 
-    def start(self, now, target=None, hold_seconds=0, altitude_m=TAKEOFF_M):
+    def start(self, now, target=None, hold_seconds=0, altitude_m=TAKEOFF_M, camera_plan=None):
         o=self.o
         if now<self.ground_cancel_until:
             o.log('Field mission refused: wait for earlier arming cancellation to settle.');return
@@ -555,14 +935,18 @@ class FieldMission:
         if p.get('ARMING_CHECK',0)==0:reasons.append('ARMING_CHECK must remain enabled')
         if not (int(p.get('AUTO_OPTIONS',0)) & 2):
             reasons.append('set AUTO_OPTIONS bit 1 (value 2): takeoff without RC throttle')
-        if not (int(p.get('FS_OPTIONS',0)) & 2):
-            reasons.append('set FS_OPTIONS bit 1 (value 2): continue AUTO on GCS loss')
+        
         if p.get('FS_GCS_ENABLE',0)==0:reasons.append('GCS failsafe must remain enabled')
         if p.get('FS_THR_ENABLE',0)==0:reasons.append('RC/radio failsafe must be enabled')
         if p.get('RTL_ALT_FINAL',-1)!=0:
             reasons.append('RTL_ALT_FINAL must equal 0 to land at HOME')
         if p.get('RALLY_TOTAL',-1)!=0:
             reasons.append('RALLY_TOTAL must equal 0 for return to launch instead of rally point')
+        if p.get('SCR_ENABLE')!=1 or p.get('SERIAL4_PROTOCOL')!=28 or p.get('SERIAL4_BAUD')!=230:
+            reasons.append('DYN2 Lua and UART4 230400 scripting configuration required')
+        if now-o.camera_ready_at>15 or not o.camera_ready_at:
+            reasons.append('wait for FGCAM: ready; arrival DYN2 230400')
+        if not camera_plan:reasons.append('fresh verified camera plan required')
         modes=o.c.mode_mapping() or {}
         if 'GUIDED' not in modes or 'AUTO' not in modes or 'RTL' not in modes:
             reasons.append('GUIDED, AUTO and RTL modes must be available')
@@ -570,7 +954,7 @@ class FieldMission:
             o.log('Field mission refused: '+'; '.join(reasons));return
         self.origin=tuple(o.global_pos)
         self.target=tuple(target) if target is not None else S1
-        self.hold_seconds=hold_seconds
+        self.hold_seconds=90
         self.altitude_m=altitude_m
         if (len(self.target)!=2 or not all(math.isfinite(v) for v in self.target)
                 or not -90<=self.target[0]<=90 or not -180<=self.target[1]<=180):
@@ -580,6 +964,7 @@ class FieldMission:
         longest=max(distance_m(self.origin,point) for kind,point,_ in self.items if kind!='RTL')
         if longest>MAX_DISTANCE_M:
             o.log(f'Field mission refused: farthest point {longest:.1f} m from launch (limit 100 m).');return
+        self.camera_plan=dict(camera_plan);self.camera_ack=False
         o.run_id=time.strftime('%Y%m%d_%H%M%S')
         o.active=True
         o.emit('busy',True)
@@ -592,6 +977,9 @@ class FieldMission:
         self.upload_retry=0
         self.transition('UPLOAD',now,8)
 
+    def hold_for(self,seq):
+        return 90 if seq==3 or (self.camera_plan and self.camera_plan['count']<0) else 0
+
     def send_item(self, seq, legacy=False):
         kind,point,alt=self.items[seq]
         cmd={'HOME':self.M.MAV_CMD_NAV_WAYPOINT,
@@ -603,7 +991,7 @@ class FieldMission:
         frame=(self.M.MAV_FRAME_GLOBAL_RELATIVE_ALT if legacy
                else self.M.MAV_FRAME_GLOBAL_RELATIVE_ALT_INT)
         args=(self.o.system,self.o.component,seq,frame,
-              cmd,int(seq==1),1,self.hold_seconds if kind=='HOLD' else 0,0,0,0)
+              cmd,int(seq==1),1,self.hold_for(seq) if kind=='HOLD' else 0,0,0,0)
         if legacy:
             self.o.c.mav.mission_item_send(*args,lat,lon,alt,0)
         else:
@@ -611,9 +999,61 @@ class FieldMission:
         self.upload_last=seq
         self.deadline=time.monotonic()+8
 
+    def begin_camera_config(self,now):
+        d=self.camera_plan
+        self.config_queue=[('SCR_USER2',d['chunk']),('SCR_USER3',d['resolution']),
+                           ('SCR_USER4',d['count']),('SCR_USER6',d['base']),('SCR_USER5',d['token'])]
+        self.camera_ack=False
+        self.send_camera_config(now)
+
+    def send_camera_config(self,now):
+        if self.o.armed:
+            self.fail('unexpected armed state during camera configuration',now);return
+        if not self.config_queue:
+            self.transition('WAIT_PLAN',now,8)
+            self.accept_camera_plan(now)
+            return
+        self.config_name,self.config_value=self.config_queue.pop(0)
+        self.config_read=False
+        self.o.c.mav.param_set_send(self.o.system,self.o.component,self.config_name.encode(),
+                                   float(self.config_value),self.M.MAV_PARAM_TYPE_REAL32)
+        self.transition('CAM_CONFIG',now,5)
+
+    def accept_camera_plan(self,now):
+        if self.state!='WAIT_PLAN' or not self.camera_ack:return
+        self.o.c.mav.mission_set_current_send(self.o.system,self.o.component,1)
+        self.o.camera_plan_confirmed(self.camera_plan)
+        self.o.log('Onboard arrival plan and configuration confirmed; flight remains subject to arming checks.')
+        self.transition('WAIT_CURRENT',now,8)
+
     def handle(self, m, now):
         kind=m.get_type()
-        if kind in ('MISSION_REQUEST_INT','MISSION_REQUEST') and self.state=='UPLOAD':
+        if kind=='PARAM_VALUE' and self.state=='CAM_CONFIG':
+            name=m.param_id.decode() if isinstance(m.param_id,bytes) else m.param_id
+            if name.rstrip('\x00')!=self.config_name:return
+            if m.param_value!=self.config_value:
+                self.fail('camera parameter mismatch '+self.config_name,now);return
+            if not self.config_read:
+                self.config_read=True
+                self.o.c.mav.param_request_read_send(self.o.system,self.o.component,self.config_name.encode(),-1)
+                self.deadline=now+5
+            else:self.send_camera_config(now)
+        elif kind=='STATUSTEXT' and self.camera_plan:
+            d=self.camera_plan
+            value=str(m.text)
+            expected=f"FGCAM: PLAN {d['token']} {d['count']} {d['resolution']} {d['chunk']} {d['base']}"
+            if value==expected and self.state in ('CAM_CONFIG','WAIT_PLAN'):
+                self.camera_ack=True;self.accept_camera_plan(now)
+            elif value.startswith('FGCAM: PLAN REFUSED') and self.state in ('CAM_CONFIG','WAIT_PLAN'):
+                self.fail('onboard camera rejected plan',now)
+            elif self.state=='MONITOR':
+                match=re.fullmatch(r'FGCAM: ARRIVED (\d+) (\d+)',value)
+                if match and int(match[1])==d['token']:
+                    self.o.emit('sensor_arrival',{'sensor':'S1','hold':int(match[2]),'target':self.target})
+                match=re.fullmatch(r'FGCAM: BATCH (\d+) (\d+) (\d+)',value)
+                if match and int(match[1])==d['token']:
+                    self.o.emit('camera_batch',{'hold':int(match[2]),'count':int(match[3]),'mission_id':d['token']})
+        elif kind in ('MISSION_REQUEST_INT','MISSION_REQUEST') and self.state=='UPLOAD':
             if getattr(m,'mission_type',0)!=0:return
             if not 0<=m.seq<len(self.items):
                 self.fail(f'invalid mission item request {m.seq}',now);return
@@ -647,7 +1087,7 @@ class FieldMission:
             if expected_kind in ('WAYPOINT','HOLD'):
                 valid=valid and distance_m((lat,lon),expected_point)<1.0
             if expected_kind=='HOLD':
-                valid=valid and abs(m.param1-self.hold_seconds)<0.2
+                valid=valid and abs(m.param1-self.hold_for(m.seq))<0.2
             if not valid:
                 self.fail(f'readback item {m.seq} differs from planned {expected_kind}',now);return
             self.verify_seq+=1
@@ -656,13 +1096,7 @@ class FieldMission:
                 self.deadline=now+8
             else:
                 self.o.log('Onboard mission readback verified, including return command.')
-                self.camera_result=queue.Queue(maxsize=1)
-                result_queue=self.camera_result
-                def prepare():
-                    try:self.o.prepare_camera();result_queue.put(None)
-                    except Exception as exc:result_queue.put(str(exc))
-                threading.Thread(target=prepare,daemon=True).start()
-                self.transition('CAMERA_PREPARE',now,16)
+                self.begin_camera_config(now)
         elif kind=='MISSION_CURRENT':
             self.current_seq=m.seq
             if self.state=='WAIT_CURRENT' and m.seq==1:
@@ -682,8 +1116,7 @@ class FieldMission:
             self.transition('WAIT_AUTO',now,10)
         elif kind=='MISSION_ITEM_REACHED' and self.state=='MONITOR':
             self.o.log(f'Onboard item reached: {m.seq}')
-            if m.seq==2:
-                self.o.emit('sensor_arrival',{'sensor':'S1','target':self.target})
+            # Waypoint-reached is not sufficient evidence for camera arrival; Lua emits ARRIVED.
         elif kind=='COMMAND_ACK' and self.state in ('WAIT_ARM','WAIT_HOME'):
             if m.command==self.M.MAV_CMD_COMPONENT_ARM_DISARM and m.result not in (0,5):
                 self.fail(f'arming command rejected ({m.result})',now)
@@ -693,7 +1126,7 @@ class FieldMission:
         if self.state=='IDLE':
             if (now<self.ground_cancel_until and o.armed
                     and o.relative_alt is not None and abs(o.relative_alt)<1.5
-                    and now-self.last_ground_disarm>1):
+                    and now-self.o.global_at<3 and now-self.last_ground_disarm>1):
                 self.command(self.M.MAV_CMD_COMPONENT_ARM_DISARM,0)
                 self.last_ground_disarm=now
                 o.log('Late arm confirmation after cancellation: ground disarm requested.')
@@ -718,16 +1151,6 @@ class FieldMission:
                 self.deadline=now+8
                 return
             self.fail(f'timeout in {self.state}',now);return
-        if self.state=='CAMERA_PREPARE':
-            try:result=self.camera_result.get_nowait()
-            except queue.Empty:return
-            if result is not None:self.fail('camera timer could not start: '+result,now);return
-            if (now-o.hb_at>=3 or now-o.gps_at>=3 or now-o.global_at>=3 or
-                    o.armed or o.relative_alt is None or abs(o.relative_alt)>1.5):
-                self.fail('aircraft state became stale during camera setup',now);return
-            o.c.mav.mission_set_current_send(o.system,o.component,1)
-            self.transition('WAIT_CURRENT',now,8)
-            return
         if self.state=='WAIT_GUIDED' and o.mode=='GUIDED':
             self.command(self.M.MAV_CMD_COMPONENT_ARM_DISARM,1)
             self.transition('WAIT_ARM',now,12)
@@ -751,6 +1174,102 @@ class _PhysicalOwner:
         self.global_pos = self.relative_alt = None
         self.parameters = {}
         self.run_id = None
+        self.camera_ready_at = 0.0
+        self.ftp = FTPClient(self.queue_ftp, lambda: not self.armed and
+                             not self.app.aircraft_stop.is_set() and not self.app.stop.is_set() and
+                             self.app.flight_owner is self and time.monotonic()-self.hb_at < 3,
+                             directory='scripts' if getattr(app,'sitl',False) else DIRECTORY)
+        self.ftp_out = queue.Queue(maxsize=8)
+        self.photo_commands = queue.Queue(maxsize=2)
+        self.photo_replies = queue.Queue(maxsize=64)
+
+    def bench_live(self):
+        return (self.app.flight_owner is self
+                and self.app.flight_field is not None and self.app.flight_field.state == 'IDLE'
+                and not self.app.flight_enabled and not getattr(self.app,'flight_dispatch_pending',False) and not self.armed and time.monotonic()-self.hb_at < 3
+                and not self.app.aircraft_stop.is_set() and not self.app.stop.is_set())
+
+    def service_photo_command(self):
+        """Serial owner only. Expired and unsafe commands are discarded."""
+        try:
+            expires, name, value, previous = self.photo_commands.get_nowait()
+        except queue.Empty:
+            return
+        if not self.bench_live() or time.monotonic() >= expires:
+            return
+        if name not in ('SCR_USER1','SCR_USER2','SCR_USER3'):
+            return
+        if value is None:
+            self.c.mav.param_request_read_send(self.system, self.component, name.encode(), -1)
+        elif name != 'SCR_USER1' or (1 <= value <= 999999 and value > previous and
+                  self.parameters.get(name) == previous):
+            self.c.mav.param_set_send(self.system, self.component, name.encode(), float(value),
+                                      self.util.mavlink.MAV_PARAM_TYPE_REAL32)
+
+    def photo_reply(self, kind, value):
+        try:
+            self.photo_replies.put_nowait((kind, value))
+        except queue.Full:
+            pass
+
+    def camera_param(self, name, value=None, previous=None):
+        """Wait for a new matching PARAM_VALUE, not a stale cached value."""
+        while not self.photo_replies.empty():
+            self.photo_replies.get_nowait()
+        deadline = time.monotonic()+5
+        self.photo_commands.put_nowait((deadline,name,value,previous))
+        while self.bench_live() and time.monotonic()<deadline:
+            try: kind, reply = self.photo_replies.get(timeout=.25)
+            except queue.Empty: continue
+            if kind==name and (value is None or reply==value):
+                return reply
+        raise ValueError(f'{name} readback unconfirmed. Stop and inspect the camera.')
+
+    def capture_once(self, folder, status, resolution=3, chunk=512):
+        if not self.bench_live():
+            raise ValueError('Ground test needs live disarmed telemetry')
+        if self.app.camera_uncertain.exists():
+            raise ValueError('Prior request unresolved: inspect archive and reset both devices before clearing recovery lock.')
+        status('Checking DYN2 camera script and free photo ID')
+        entries=self.ftp.listing()
+        check_camera_script(self.ftp,entries)
+        for name,value in (('SCR_USER2',chunk),('SCR_USER3',resolution)):
+            self.camera_param(name,value)
+            self.camera_param(name) == value or self._config_mismatch(name)
+        with self.app.lock:
+            self.app.camera_applied={'resolution':resolution,'chunk':chunk,'verified':False}
+        previous=self.camera_param('SCR_USER1')
+        sequence=self.app.reserve_camera_ids(entries,folder,previous,1)
+        # Persist before trigger so a disconnect or laptop restart cannot queue
+        # another capture before the operator reconciles the previous request.
+        self.app.camera_uncertain.write_text(str(sequence),encoding='ascii')
+        status(f'Photo {sequence}: configuration read back; waiting for camera')
+        deadline=time.monotonic()+180
+        self.photo_commands.put_nowait((time.monotonic()+3,'SCR_USER1',sequence,previous))
+        while self.bench_live() and time.monotonic()<deadline:
+            try:kind,value=self.photo_replies.get(timeout=.25)
+            except queue.Empty:continue
+            if kind=='text':
+                if re.match(rf'FGCAM: SAVED {sequence}(?: |$)',value):
+                    status(f'Photo {sequence}: release confirmed; verifying JPG and JSON')
+                    return sequence
+                if re.match(rf'FGCAM: (?:SD SAVED|FAILED|ID) {sequence}(?: |;|$)',value):
+                    raise ValueError(value)
+                if re.match(rf'FGCAM: (?:ESP READY|request) {sequence}(?: |$)',value):
+                    status(value+' · waiting for verified save and release')
+        raise ValueError(f'Photo {sequence}: completion unconfirmed. No retry; inspect archive.')
+
+    @staticmethod
+    def _config_mismatch(name):
+        raise ValueError(f'{name} readback differs; no capture requested')
+
+    def camera_plan_confirmed(self,plan):
+        with self.app.lock:
+            self.app.camera_applied={'resolution':plan['resolution'],'chunk':plan['chunk'],
+                                     'verified':False,'mission_id':plan['token']}
+
+    def queue_ftp(self, payload):
+        self.ftp_out.put(payload, timeout=1)
     def emit(self, kind, value):
         with self.app.lock:
             self.app.aircraft_data[kind] = value
@@ -765,7 +1284,7 @@ class _PhysicalOwner:
                 self.app.flight_enabled = False
                 self.app.flight_status = details.get('result', 'Mission ended')
             if details.get('result') == 'DISARMED_AFTER_RTL':
-                self.app.schedule_photo_sync()
+                self.app.flight_requests.put(('SYNC_PHOTOS',None))
     def prepare_camera(self):
         with self.app.lock:
             opts = dict(self.app.flight_options)
@@ -800,17 +1319,33 @@ class _PhysicalOwner:
         elif kind == 'PARAM_VALUE':
             name=message.param_id.decode() if isinstance(message.param_id, bytes) else message.param_id
             self.parameters[name.rstrip('\x00')] = message.param_value
+            if name.rstrip('\x00') in ('SCR_USER1','SCR_USER2','SCR_USER3'):
+                self.photo_reply(name.rstrip('\x00'), message.param_value)
         elif kind == 'STATUSTEXT':
             self.log(str(message.text))
+            if str(message.text).startswith('FGCAM:'):
+                self.photo_reply('text', str(message.text))
+            if str(message.text)=='FGCAM: ready; arrival DYN2 230400':
+                self.camera_ready_at = stamp
+        elif kind == 'FILE_TRANSFER_PROTOCOL':
+            self.ftp.receive(message)
 
 class State:
     def __init__(self, folder=DATA, fetch=refresh_for_event):
         self.folder=Path(folder); self.folder.mkdir(parents=True,exist_ok=True); self.db=self.folder/'environment.sqlite3'; self.registry=SensorRegistry(self.folder/'sensors.json'); self.fetch=fetch
         self.lock=threading.RLock(); self.pool=ThreadPoolExecutor(max_workers=2); self.model_lock=threading.Lock(); self.stop=threading.Event(); self.services=[]; self.wireless=None; self.phone=None; self.serial_worker=None; self.serial_stop=threading.Event(); self.phone_url=''; self.monitor=False; self.last_sensor={}; self.weather_status={}; self.pending=set(); self.model_status='Not loaded'; self.camera_status='Not tested'; self.camera_last_at=0; self.jobs={}
         self.sensor_peer=None; self.aircraft_worker=None; self.aircraft_stop=threading.Event(); self.aircraft_data={}; self.aircraft_error=''; self.telemetry_install='idle'
-        self.flight_requests=queue.Queue(); self.flight_enabled=False; self.flight_options={}; self.flight_status='Flight dispatch disabled'; self.flight_owner=None; self.flight_field=None; self.flight_syncing=False
+        self.flight_requests=queue.Queue(); self.flight_dispatch_pending=False; self.flight_enable_generation=0; self.flight_enabled=False; self.flight_options={}; self.flight_status='Flight dispatch disabled'; self.flight_owner=None; self.flight_field=None; self.flight_syncing=False; self.micoair_sync_status='idle';self.micoair_issues=[];self.micoair_revision=0;self.next_photo_sync=0;self.next_micoair_sync=0
+        self.photo_sync_file=self.folder/'pending_photo_sync.json';self.photo_sync_pending=None
+        self.camera_uncertain=self.folder/'camera_request_unresolved.txt';self.camera_applied=None
+        self.camera_id_file=self.folder/'camera_reserved_id.txt'
+        try:
+            if self.photo_sync_file.is_file():
+                pending=json.loads(self.photo_sync_file.read_text(encoding='utf-8'))
+                if isinstance(pending,dict) and pending.get('camera'):self.photo_sync_pending=pending
+        except (OSError,ValueError):pass
         self.camera_sync_lock=threading.Lock()
-        self.settings={'diameter':500,'interval':900,'camera':'','auto_analyse':True,'source_modes':{'manual':'visual','camera':'integrated','sensor':'integrated'},'source_auto':{'manual':True,'camera':True,'sensor':True},'weather_enabled':True,'periodic_enabled':True,'fire_history_enabled':False,'notifications_enabled':True,'simulation_enabled':False,'sensor_ip':'','aircraft_port':'COM11','aircraft_baud':115200,'visual_policy':'consensus'}
+        self.settings={'diameter':500,'interval':900,'camera':'','mission_defaults':{'resolution':3,'chunk':512,'count':1,'scope':'sensor','altitude_m':15,'hold_seconds':25,'duration':120,'interval':10,'analyse':True},'auto_analyse':True,'source_modes':{'manual':'visual','camera':'integrated','sensor':'integrated'},'source_auto':{'manual':True,'camera':True,'sensor':True},'weather_enabled':True,'periodic_enabled':True,'fire_history_enabled':False,'notifications_enabled':True,'simulation_enabled':False,'sensor_ip':'','aircraft_port':'COM11','aircraft_baud':115200,'visual_policy':'consensus'}
         self.environmental_status={'status':'WAITING','detail':'Awaiting environmental analysis','at':now()};self.environmental_thread=None
         self.flight_archive=FlightArchive(self)
         self.config=self.folder/'settings.json'
@@ -827,6 +1362,7 @@ class State:
             CREATE TABLE IF NOT EXISTS visual_policies(id TEXT PRIMARY KEY,policy TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS observation_context(id TEXT PRIMARY KEY,source TEXT NOT NULL,mode TEXT NOT NULL,sensor TEXT,latitude REAL,longitude REAL,capture_utc TEXT,zone TEXT,weather_status TEXT NOT NULL,fire_status TEXT NOT NULL,archive_path TEXT,operation_id TEXT);
             CREATE TABLE IF NOT EXISTS camera_psram_imports(path TEXT PRIMARY KEY,observation_id TEXT NOT NULL,digest TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS camera_micoair_imports(path TEXT PRIMARY KEY,observation_id TEXT NOT NULL,digest TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS operation_records(id TEXT PRIMARY KEY,kind TEXT NOT NULL,name TEXT NOT NULL,started_utc TEXT NOT NULL,ended_utc TEXT,status TEXT NOT NULL,metadata TEXT NOT NULL,duration_seconds REAL,estimated_seconds REAL);
             ''')
     def environmental_root(self):
@@ -966,6 +1502,7 @@ class State:
             with self.lock:
                 if self.flight_enabled:
                     self.flight_enabled=False  # One authentic event per explicit operator enable.
+                    self.flight_dispatch_pending=True
                     self.flight_status='S1 alert received; dispatch queued'
                     self.flight_requests.put(('START',dict(self.flight_options)))
         return True
@@ -1161,6 +1698,122 @@ class State:
         data=path.read_bytes()
         if len(data)>5_000_000:raise ValueError('Photo too large')
         return {'name':path.name,'blob':base64.b64encode(data).decode('ascii')}
+    def micoair_photos(self):
+        folder=self.folder/'captures'/'micoair'
+        items=[]
+        for path in sorted(folder.glob('FG_*.jpg'),key=lambda p:p.stat().st_mtime,reverse=True):
+            if not re.fullmatch(r'FG_[0-9]{6}(?:_[0-9a-f]{16})?\.jpg',path.name):
+                continue
+            try:
+                meta=path.with_suffix('.json')
+                if meta.stat().st_size>16384 or path.stat().st_size>1500000:
+                    continue
+                info=verified_pair(path.read_bytes(),meta.read_bytes(),int(path.name[3:9]))
+            except Exception:
+                continue
+            items.append({'name':path.name,'metadata':info})
+            if len(items)>=100:break
+        return items
+    def micoair_photo(self,name):
+        if not re.fullmatch(r'FG_[0-9]{6}(?:_[0-9a-f]{16})?\.jpg',name):raise ValueError('Invalid photo name')
+        path=self.folder/'captures'/'micoair'/name
+        if not path.is_file() or not path.with_suffix('.json').is_file():raise ValueError('Photo unavailable')
+        data=path.read_bytes()
+        if len(data)>1_500_000:raise ValueError('Photo too large')
+        try:verified_pair(data,path.with_suffix('.json').read_bytes(),int(name[3:9]))
+        except Exception as exc:raise ValueError('Photo verification failed') from exc
+        return {'name':name,'blob':base64.b64encode(data).decode('ascii')}
+    def sync_micoair_photos(self,retries=1,*,capture=False,options=None):
+        resolution,chunk,count=camera_request_options(options or {})
+        with self.lock:
+            if capture and self.camera_uncertain.exists():
+                raise ValueError('Prior capture unresolved; recovery required before another request')
+            if self.flight_syncing:
+                if capture:
+                    raise ValueError('Camera busy. No new capture requested.')
+                return {'status':'running','detail':self.micoair_sync_status}
+            owner=self.flight_owner
+            if (not owner or owner.armed or self.flight_enabled or self.flight_dispatch_pending or
+                    (self.flight_field and self.flight_field.state!='IDLE') or not self.aircraft_worker.is_alive()):
+                raise ValueError('Connect disarmed MicoAir telemetry before downloading photos')
+            if time.monotonic()-owner.hb_at>3:
+                raise ValueError('Aircraft heartbeat is stale')
+            self.flight_syncing=True;self.micoair_sync_status='Checking MicoAir SD';self.micoair_issues=[]
+        def progress(message):
+            with self.lock:
+                self.micoair_sync_status=message
+        def issue(message):
+            with self.lock:
+                if message not in self.micoair_issues:
+                    self.micoair_issues.append(message)
+        def worker():
+            folder=self.folder/'captures'/'micoair'
+            def register(path,info):
+                relative=str(path.relative_to(self.folder))
+                jpg=path.read_bytes();digest=hashlib.sha256(jpg).hexdigest()
+                prior=self.rows('SELECT digest FROM camera_micoair_imports WHERE path=?',(relative,))
+                if prior:
+                    if prior[0]['digest']!=digest:raise ValueError('Previously archived photo changed')
+                    return
+                # The FC samples GPS at image acknowledgement, not exposure.
+                # No verified UTC timestamp is available: analyse visual content only.
+                result=self.analyse(jpg,path.name,'',self.settings['source_auto']['camera'],
+                                    {'source':'camera','mode':'visual'})
+                with self.connect() as db:
+                    db.execute('INSERT INTO camera_micoair_imports VALUES(?,?,?)',
+                               (relative,result['id'],digest))
+                with self.lock:
+                    self.micoair_sync_status='Downloaded '+path.name;self.micoair_revision+=1
+                    plan=self.flight_options.get('camera_plan',{})
+                    if info and plan and info.get('mission_id')==plan.get('token'):
+                        res,chunk=info.get('resolution_id'),info.get('uart_chunk_bytes')
+                        if (res==plan['resolution'] and chunk==plan['chunk'] and
+                                (info.get('width_px'),info.get('height_px'))==CAMERA_RESOLUTIONS[res]):
+                            self.camera_applied={'resolution':res,'chunk':chunk,'verified':True,
+                                'image':info['capture_sequence'],'mission_id':plan['token']}
+                        else:issue('Downloaded flight image settings differ from requested plan')
+                self.event('micoair_photo_imported','',path.name)
+            try:
+                for attempt in range(retries):
+                    try:
+                        files=[]
+                        for i in range(count if capture else 1):
+                            if capture:progress(f'Capture {i+1}/{count}')
+                            only=owner.capture_once(folder,progress,resolution,chunk) if capture else None
+                            batch=sync_pairs(owner.ftp,folder,on_saved=register,on_status=progress,on_issue=issue,only=only)
+                            if capture:
+                                if not batch:raise ValueError(f'Photo {only}: no new verified pair. Check archive.')
+                                info=batch[0]['metadata']
+                                if (info.get('resolution_id')!=resolution or info.get('uart_chunk_bytes')!=chunk or
+                                    (info.get('width_px'),info.get('height_px'))!=CAMERA_RESOLUTIONS[resolution]):
+                                    raise ValueError('Camera metadata does not match selected configuration')
+                                with self.lock:
+                                    self.camera_applied={'resolution':resolution,'chunk':chunk,'verified':True,'image':only}
+                                self.camera_uncertain.unlink()
+                            files.extend(batch)
+                        for path in (() if capture else folder.glob('FG_*.jpg')):
+                            if re.fullmatch(r'FG_[0-9]{6}(?:_[0-9a-f]{16})?\.jpg',path.name) and path.with_suffix('.json').is_file():
+                                try:
+                                    verified_pair(path.read_bytes(),path.with_suffix('.json').read_bytes(),int(path.name[3:9]))
+                                except Exception:
+                                    issue(f'{path.name}: invalid local pair')
+                                    continue
+                                register(path,None)
+                        progress((f'Complete: {len(files)} capture(s), last {files[-1]["name"]} verified' if capture else
+                                  f'Complete: {len(files)} new photos') +
+                                 (f' · {len(self.micoair_issues)} notices' if self.micoair_issues else ''))
+                        self.event('micoair_photo_sync','',f'{len(files)} new photos archived')
+                        return
+                    except Exception as exc:
+                        last = capture or attempt+1==retries
+                        progress(('Stopped: ' if last else f'Retrying {attempt+1}/{retries}: ') + str(exc))
+                        if last or self.stop.wait(5):
+                            self.event('micoair_photo_sync_error','',str(exc))
+                            return
+            finally:
+                with self.lock:self.flight_syncing=False
+        threading.Thread(target=worker,daemon=True).start()
+        return {'status':'running'}
     def lan_addresses(self):
         try: return sorted({x[4][0] for x in socket.getaddrinfo(socket.gethostname(),None,socket.AF_INET) if not x[4][0].startswith('127.')})
         except OSError:return []
@@ -1221,21 +1874,30 @@ class State:
         with self.lock:
             data=dict(self.aircraft_data); peer=dict(self.sensor_peer) if self.sensor_peer else None
             running=bool(self.aircraft_worker and self.aircraft_worker.is_alive())
-            install=self.telemetry_install; error=self.aircraft_error
+            connected=bool(self.flight_owner);install=self.telemetry_install; error=self.aircraft_error
         heartbeat=data.get('heartbeat_utc'); age=None
         if heartbeat:age=(datetime.now(timezone.utc)-datetime.fromisoformat(heartbeat)).total_seconds()
-        status=('Live telemetry' if running and age is not None and age<5 else 'Stale / no heartbeat' if running else 'Disconnected')
+        status=('Live telemetry' if running and connected and age is not None and age<5
+                else 'Stale / last-known telemetry' if running and connected
+                else 'Connecting / last-known telemetry' if running else 'Disconnected / last-known telemetry')
         return {'sensor_expected_ip':self.settings['sensor_ip'],'sensor_peer':peer,'aircraft':{'status':status,'running':running,'last':data,'error':error,'install':install,
                 'dispatch_enabled':self.flight_enabled,'mission_stage':self.flight_field.state if self.flight_field else 'IDLE',
-                'flight_status':self.flight_status,'target':self.flight_options.get('target'),'photo_syncing':self.flight_syncing}}
+                'flight_status':self.flight_status,'target':self.flight_options.get('target'),'photo_syncing':self.flight_syncing,
+                'photo_sync_pending':bool(self.photo_sync_pending),'micoair_sync_status':self.micoair_sync_status,
+                'camera_applied':self.camera_applied,'camera_recovery_required':self.camera_uncertain.exists(),'micoair_revision':self.micoair_revision,'micoair_issues':self.micoair_issues[:100],'ground_only':getattr(self,'ground_only',False),'sitl':getattr(self,'sitl',False)}}
     def device_settings(self,d):
         ip=str(d.get('sensor_ip',self.settings['sensor_ip'])).strip()
         if ip:
             a=ipaddress.ip_address(ip)
             if a.version!=4 or not any(a in ipaddress.ip_network(n) for n in ('10.0.0.0/8','172.16.0.0/12','192.168.0.0/16')):raise ValueError('Enter a private LAN IPv4 address for the sensor')
-        port=str(d.get('aircraft_port',self.settings['aircraft_port'])).strip().upper()
+        port=str(d.get('aircraft_port',self.settings['aircraft_port'])).strip()
         baud=int(d.get('aircraft_baud',self.settings['aircraft_baud']))
-        if not re.fullmatch(r'COM[1-9][0-9]{0,3}',port) or baud not in (57600,115200):raise ValueError('Select a valid Windows COM port and baud rate')
+        if getattr(self,'sitl',False):
+            match=re.fullmatch(r'tcp:127\.0\.0\.1:(\d{1,5})',port)
+            if not match or not 1<=int(match[1])<=65535:raise ValueError('SITL requires a local simulator TCP endpoint, never a COM port')
+        else:
+            port=port.upper()
+            if not re.fullmatch(r'COM[1-9][0-9]{0,3}',port) or baud not in (57600,115200):raise ValueError('Select a valid Windows COM port and baud rate')
         camera=str(d.get('camera',self.settings['camera'])).strip()
         if camera:
             from camera_capture import camera_urls
@@ -1263,43 +1925,84 @@ class State:
             except Exception as exc:result='failed: '+str(exc)
             with self.lock:self.telemetry_install=result
         threading.Thread(target=work,daemon=True).start()
+    def reserve_camera_ids(self,entries,folder,current,count):
+        with self.lock:
+            high=int(self.camera_id_file.read_text()) if self.camera_id_file.exists() else 0
+            base=next_sequence(entries,folder,max(current,high))
+            if base+count-1>999999:raise ValueError('Camera ID space exhausted')
+            temp=self.camera_id_file.with_suffix('.tmp')
+            temp.write_text(str(base+count-1),encoding='ascii');os.replace(temp,self.camera_id_file)
+            return base
+
     def enable_flight(self,d):
-        altitude=float(d['altitude_m']);hold=float(d['hold_seconds'])
-        duration=int(d.get('duration',120));interval=int(d.get('interval',10))
-        if not math.isfinite(altitude) or not 8<=altitude<=30 or not math.isfinite(hold) or not 0<=hold<=30:
-            raise ValueError('Altitude 8–30 m and hold 0–30 s required')
-        if not 10<=duration<=300 or not 1<=interval<=10 or math.ceil(duration/interval)+1>14:
-            raise ValueError('Camera timer exceeds the conservative PSRAM budget of 14 images')
+        if getattr(self,'ground_only',False):raise ValueError('Ground-test mode: flight dispatch disabled')
+        if d.get('validated') is not True:
+            raise ValueError('Confirm SITL, ground validation and physical preflight first')
+        altitude=float(d['altitude_m']);hold=90
+        resolution,chunk,count=camera_request_options(d)
+        scope=d.get('scope','sensor')
+        if scope not in ('sensor','all'):raise ValueError('Invalid capture scope')
+        if not math.isfinite(altitude) or not 8<=altitude<=30:
+            raise ValueError('Altitude 8–30 m required')
         loc=self.registry.get('S1')
         if not loc:raise ValueError('Register S1 location before enabling dispatch')
-        camera=str(d.get('camera','')).strip()
-        if not camera:raise ValueError('Enter the current camera LAN address')
-        _psram_archive_base(camera)
-        self.camera_key({})  # A saved key is required; do not expose it to the browser.
         with self.lock:
-            if not self.wireless:raise ValueError('Start the authenticated Wi-Fi sensor listener')
+            if not self.wireless and not getattr(self,'sitl',False):raise ValueError('Start the authenticated Wi-Fi sensor listener')
             if not self.aircraft_worker or not self.aircraft_worker.is_alive() or not self.flight_owner:
                 raise ValueError('Connect aircraft telemetry and wait for heartbeat')
             owner=self.flight_owner
             if time.monotonic()-owner.hb_at>=3 or owner.armed or self.flight_field.state!='IDLE':
                 raise ValueError('Require fresh heartbeat, disarmed aircraft and idle mission')
-            if self.flight_enabled:raise ValueError('A dispatch is already enabled')
-            self.flight_options={'target':(loc['latitude'],loc['longitude']),
-                                 'altitude_m':altitude,'hold_seconds':hold,
-                                 'camera':camera,'duration':duration,'interval':interval,
-                                 'analyse':bool(d.get('analyse',True))}
-            self.flight_enabled=True
-            self.flight_status='Waiting for one authenticated S1 MOTION event'
-        self.event('flight_enabled','S1',f'Target {loc["latitude"]:.7f},{loc["longitude"]:.7f}; altitude {altitude:g} m; hold {hold:g} s')
-        return {'enabled':True,'target':self.flight_options['target']}
+            if self.flight_enabled or self.flight_dispatch_pending:raise ValueError('A dispatch is already enabled')
+            if self.flight_syncing or self.camera_uncertain.exists():raise ValueError('Resolve camera transfer before enabling flight')
+            self.flight_syncing=True;self.flight_enable_generation+=1;generation=self.flight_enable_generation
+        try:
+            # This HTTP worker may wait for MAVFTP. The serial owner stays responsive.
+            entries=owner.ftp.listing()
+            if check_camera_script(owner.ftp,entries)!='flight':
+                raise ValueError('Install the arrival-enabled Lua; bench Lua cannot dispatch a mission')
+            base=self.reserve_camera_ids(entries,self.folder/'captures'/'micoair',
+                                        owner.parameters.get('SCR_USER1',0),count*(7 if scope=='all' else 1))
+            token=secrets.randbelow(15999999)+1
+            if token==owner.parameters.get('SCR_USER5'):token=token%15999999+1
+            plan={'resolution':resolution,'chunk':chunk,'count':-count if scope=='all' else count,
+                  'base':base,'token':token}
+            with self.lock:
+                if self.flight_enable_generation!=generation or self.flight_owner is not owner or owner.armed or time.monotonic()-owner.hb_at>=3 or self.flight_field.state!='IDLE':
+                    raise ValueError('Aircraft changed during camera check')
+                self.settings['mission_defaults']={**self.settings.get('mission_defaults',{}),
+                    'altitude_m':altitude,'hold_seconds':hold,'analyse':bool(d.get('analyse',True)),
+                    'resolution':resolution,'chunk':chunk,'count':count,'scope':scope}
+                self.save_settings({})
+                self.flight_options={'target':(loc['latitude'],loc['longitude']),
+                    'altitude_m':altitude,'hold_seconds':hold,'analyse':bool(d.get('analyse',True)),
+                    'camera_plan':plan}
+                self.flight_enabled=True
+                self.flight_status='Waiting for one authenticated S1 MOTION event'
+        finally:
+            with self.lock:self.flight_syncing=False
+        self.event('flight_enabled','S1',f'Arrival plan {token}; scope {scope}; count {count}; res {resolution}; chunk {chunk}')
+        return {'enabled':True,'target':self.flight_options['target'],'mission_id':token}
+
+    def sitl_trigger(self):
+        if not getattr(self,'sitl',False) or not self.settings['aircraft_port'].startswith('tcp:127.0.0.1:'):
+            raise ValueError('Simulator-only action')
+        with self.lock:
+            if not self.flight_enabled:raise ValueError('Enable one SITL mission first')
+            self.flight_enabled=False;self.flight_dispatch_pending=True
+            self.flight_requests.put(('START',dict(self.flight_options)))
+        self.event('sitl_sensor_trigger','S1','Simulator-only explicit S1 event')
+        return {'queued':True}
+
     def disable_flight(self):
         with self.lock:
-            self.flight_enabled=False
+            self.flight_enabled=False;self.flight_dispatch_pending=False;self.flight_enable_generation+=1
             if not self.flight_field or self.flight_field.state=='IDLE':
                 self.flight_status='Flight dispatch disabled'
         self.event('flight_disabled','S1')
         return {'enabled':False}
     def flight_rtl(self):
+        if getattr(self,'ground_only',False):raise ValueError('Ground test: RTL command disabled')
         with self.lock:
             if not self.flight_owner or not self.flight_owner.armed or time.monotonic()-self.flight_owner.hb_at>=3:
                 raise ValueError('Live armed aircraft heartbeat required for RTL request')
@@ -1307,17 +2010,33 @@ class State:
         self.flight_requests.put(('RTL',None))
         self.event('flight_rtl_requested','S1')
         return {'queued':True}
-    def schedule_photo_sync(self):
+    def mark_photo_sync_pending(self):
         with self.lock:
-            if self.flight_syncing:return
-            self.flight_syncing=True;options=dict(self.flight_options)
+            options=dict(self.flight_options)
+            if not options.get('camera'):return
+            pending={'camera':options['camera'],'analyse':options.get('analyse',True),
+                     'armed_utc':now()}
+            temporary=self.photo_sync_file.with_suffix('.tmp')
+            temporary.write_text(json.dumps(pending),encoding='utf-8')
+            os.replace(temporary,self.photo_sync_file)
+            self.photo_sync_pending=pending
+        self.event('flight_photo_sync_pending','S1','Camera photos will transfer after confirmed landing and restored Wi-Fi')
+    def schedule_psram_photo_sync(self):
+        with self.lock:
+            if self.flight_syncing or not self.photo_sync_pending or time.monotonic()<self.next_photo_sync:return
+            self.flight_syncing=True;options=dict(self.photo_sync_pending);self.next_photo_sync=time.monotonic()+180
         def worker():
             try:
                 for attempt in range(12):
                     if self.stop.is_set():break
                     try:
                         result=self.camera_psram_sync({'url':options['camera'],'analyse':options['analyse']})
+                        if not result['transferred']:
+                            raise ValueError('Camera archive contains no photos yet')
                         with self.lock:self.flight_status=f'Returned; {result["transferred"]} camera photos archived'
+                        with self.lock:
+                            if self.photo_sync_pending==options:
+                                self.photo_sync_file.unlink(missing_ok=True);self.photo_sync_pending=None
                         return
                     except Exception as exc:
                         with self.lock:self.flight_status=f'Waiting for camera Wi-Fi to return ({attempt+1}/12): {exc}'
@@ -1327,6 +2046,25 @@ class State:
             finally:
                 with self.lock:self.flight_syncing=False
         threading.Thread(target=worker,daemon=True).start()
+
+    def schedule_photo_sync(self):
+        try:
+            self.sync_micoair_photos(retries=3)
+        except ValueError as exc:
+            self.event('micoair_photo_sync_wait','',str(exc))
+    def schedule_aircraft_reconnect(self):
+        if self.stop.is_set() or self.aircraft_stop.is_set():return
+        with self.lock:
+            self.flight_status='Aircraft telemetry lost; retrying connection. Flight outcome unknown.'
+        def retry():
+            if self.stop.wait(5):return
+            with self.lock:
+                if self.aircraft_stop.is_set() or self.stop.is_set():return
+                try:self.start_aircraft({})
+                except Exception as exc:
+                    self.aircraft_error='Automatic telemetry reconnect failed: '+str(exc)
+                    self.event('aircraft_reconnect_error','S1',str(exc))
+        threading.Thread(target=retry,daemon=True).start()
     def start_aircraft(self,d):
         if self.aircraft_worker and self.aircraft_worker.is_alive():raise ValueError('Disconnect aircraft before changing the port')
         self.device_settings(d)
@@ -1334,7 +2072,7 @@ class State:
         except ImportError as exc:raise ValueError('Telemetry library missing; use Install telemetry library') from exc
         self.aircraft_stop.clear()
         with self.lock:
-            self.aircraft_data={};self.aircraft_error='';self.flight_enabled=False
+            self.aircraft_error='';self.flight_enabled=False
             self.flight_status='Connecting aircraft telemetry'
         def work():
             c=None
@@ -1348,13 +2086,15 @@ class State:
                 owner.system,owner.component=h.get_srcSystem(),h.get_srcComponent()
                 owner.receive(h,time.monotonic())
                 field=FieldMission(owner,mavutil.mavlink)
+                recovery=LogRecovery(self.flight_archive,owner)
                 with self.lock:
                     self.flight_owner=owner;self.flight_field=field
                     self.flight_status='Connected; dispatch disabled'
                     self.aircraft_data['system_id']=owner.system
                 c.mav.request_data_stream_send(owner.system,owner.component,mavutil.mavlink.MAV_DATA_STREAM_ALL,5,1)
                 for name in ('ARMING_CHECK','AUTO_OPTIONS','FS_GCS_ENABLE','FS_OPTIONS',
-                             'FS_THR_ENABLE','RTL_ALT_FINAL','RALLY_TOTAL'):
+                             'FS_THR_ENABLE','RTL_ALT_FINAL','RALLY_TOTAL',
+                             'SCR_ENABLE','SERIAL4_PROTOCOL','SERIAL4_BAUD','SCR_USER1','SCR_USER5'):
                     c.mav.param_request_read_send(owner.system,owner.component,name.encode(),-1)
                 for msg_id,interval in ((24,1000000),(33,200000)):
                     c.mav.command_long_send(owner.system,owner.component,511,0,msg_id,interval,0,0,0,0,0)
@@ -1367,29 +2107,53 @@ class State:
                     if msg and msg.get_srcSystem()==owner.system and msg.get_srcComponent()==owner.component:
                         owner.receive(msg,stamp)
                         field.handle(msg,stamp)
+                        recovery.receive(msg,stamp)
+                    owner.service_photo_command()
+                    try:ftp_payload=owner.ftp_out.get_nowait()
+                    except queue.Empty:pass
+                    else:c.mav.file_transfer_protocol_send(0,owner.system,owner.component,ftp_payload)
                     while True:
                         try:action,payload=self.flight_requests.get_nowait()
                         except queue.Empty:break
-                        if action=='START':
+                        if action=='START' and not getattr(self,'ground_only',False):
+                            with self.lock:
+                                pending=self.flight_dispatch_pending
+                            if not pending:continue
+                            recovery.cancel('Paused for mission dispatch')
                             with self.lock:self.flight_options=dict(payload)
-                            field.start(time.monotonic(),target=payload['target'],hold_seconds=payload['hold_seconds'],altitude_m=payload['altitude_m'])
-                        elif action=='RTL' and owner.armed and time.monotonic()-owner.hb_at<3:
+                            field.start(time.monotonic(),target=payload['target'],hold_seconds=payload['hold_seconds'],
+                                        altitude_m=payload['altitude_m'],camera_plan=payload['camera_plan'])
+                            with self.lock:self.flight_dispatch_pending=False
+                        elif action=='RTL' and not getattr(self,'ground_only',False) and owner.armed and time.monotonic()-owner.hb_at<3:
                             mapping=c.mode_mapping() or {}
                             if 'RTL' in mapping:
                                 c.mav.set_mode_send(owner.system,1,mapping['RTL'])
                                 owner.log('Operator RTL requested; verify return and landing with RC.')
+                        elif action=='SYNC_PHOTOS':
+                            recovery.cancel('Photo transfer after landing')
+                            self.schedule_photo_sync()
                         elif action=='STOP':
                             if field.state=='IDLE' and not owner.armed:return
-                    if stamp-owner.hb_at>5:raise TimeoutError('Aircraft heartbeat lost; onboard mission outcome unknown')
+                    if stamp-owner.hb_at>10:raise TimeoutError('Aircraft heartbeat lost for 10 seconds; onboard mission outcome unknown')
                     field.tick(time.monotonic())
+                    check=time.monotonic()
+                    safe=(field.state=='IDLE' and not self.flight_enabled and not self.flight_dispatch_pending and not owner.armed and check-owner.hb_at<3 and check-owner.global_at<3 and owner.relative_alt is not None and abs(owner.relative_alt)<1.5)
+                    recovery.tick(check,safe and not self.flight_syncing)
+                    if safe and not getattr(self,'ground_only',False) and not self.flight_syncing and check>=self.next_micoair_sync:
+                        self.next_micoair_sync=check+1800
+                        self.schedule_photo_sync()
+                    if safe and recovery.was_safe and check-recovery.stable>=5 and self.photo_sync_pending:
+                        self.schedule_psram_photo_sync()
             except Exception as exc:
                 with self.lock:
                     self.aircraft_error=str(exc);self.flight_enabled=False
                     self.flight_status='Aircraft connection lost; mission outcome unconfirmed: '+str(exc)
                 self.event('aircraft_error','S1',str(exc))
             finally:
-                with self.lock:self.flight_owner=None;self.flight_field=None;self.flight_enabled=False
+                with self.lock:self.flight_owner=None;self.flight_field=None;self.flight_enabled=False;self.flight_dispatch_pending=False
                 if c:c.close()
+                if not self.stop.is_set() and not self.aircraft_stop.is_set():
+                    self.schedule_aircraft_reconnect()
         self.aircraft_worker=threading.Thread(target=work,daemon=True);self.aircraft_worker.start()
         self.event('aircraft_listener_started',detail='MAVLink command link; dispatch requires explicit enable')
     def stop_aircraft(self):
@@ -1515,6 +2279,10 @@ def serve(app,port=0):
                 self.end_headers();self.wfile.write(b);return
             if p=='/api/camera/psram/key':return self.reply(app.camera_key_status())
             if p=='/api/camera/psram/files':return self.reply({'items':app.camera_psram_files()})
+            if p=='/api/camera/micoair/files':return self.reply({'items':app.micoair_photos()})
+            if p=='/api/camera/micoair/photo':
+                try:return self.reply(app.micoair_photo(parse_qs(urlsplit(self.path).query).get('name',[''])[0]))
+                except ValueError as e:return self.reply({'error':str(e)},400)
             if p=='/api/camera/psram/photo':
                 try:return self.reply(app.camera_psram_photo(parse_qs(urlsplit(self.path).query).get('id',[''])[0]))
                 except ValueError as e:return self.reply({'error':str(e)},400)
@@ -1551,6 +2319,10 @@ def serve(app,port=0):
                     if app.settings['camera']!=address:app.save_settings({'camera':address})
                     r={'blob':base64.b64encode(data).decode('ascii'),'stamp':now(),'url':address}
                 elif p=='/api/camera/psram/arm':r=app.camera_psram_arm(d)
+                elif p=='/api/camera/micoair/sync':r=app.sync_micoair_photos()
+                elif p=='/api/camera/micoair/capture':
+                    if d.get('confirm') is not True:raise ValueError('Confirm disarmed bench capture')
+                    r=app.sync_micoair_photos(capture=True,options=d)
                 elif p=='/api/camera/psram/sync':r=app.camera_psram_sync(d)
                 elif p=='/api/camera/psram/key':r=app.camera_key_action(d)
                 elif p=='/api/devices':app.device_settings(d)
@@ -1558,6 +2330,7 @@ def serve(app,port=0):
                 elif p=='/api/aircraft/disconnect':app.stop_aircraft()
                 elif p=='/api/flight/enable':r=app.enable_flight(d)
                 elif p=='/api/flight/disable':r=app.disable_flight()
+                elif p=='/api/flight/sitl-trigger':r=app.sitl_trigger()
                 elif p=='/api/flight/rtl':r=app.flight_rtl()
                 elif p=='/api/aircraft/install':app.install_telemetry()
                 elif p=='/api/wifi/stop':app.stop_wifi()
@@ -1572,7 +2345,11 @@ def serve(app,port=0):
     server=ThreadingHTTPServer(('127.0.0.1',port),Handler);threading.Thread(target=server.serve_forever,daemon=True).start();return server
 
 def main():
-    p=argparse.ArgumentParser();p.add_argument('--browser',action='store_true');p.add_argument('--data',type=Path,default=DATA);args=p.parse_args();app=State(args.data);srv=serve(app);url=f'http://127.0.0.1:{srv.server_port}/';threading.Thread(target=app.periodic,daemon=True).start()
+    p=argparse.ArgumentParser();p.add_argument('--browser',action='store_true');p.add_argument('--ground-only',action='store_true');p.add_argument('--sitl',action='store_true');p.add_argument('--data',type=Path,default=DATA);args=p.parse_args();app=State(args.data);app.ground_only=args.ground_only;app.sitl=args.sitl
+    if args.sitl:
+        if args.data.resolve()==DATA.resolve():raise ValueError('Use a separate --data folder for SITL')
+        app.settings['aircraft_port']='tcp:127.0.0.1:5762'
+    srv=serve(app);url=f'http://127.0.0.1:{srv.server_port}/';threading.Thread(target=app.periodic,daemon=True).start()
     threading.Thread(target=app.environmental_periodic,daemon=True).start()
     app.monitor=True
     for sensor in app.registry.all():app.weather(sensor,'activation')
@@ -1584,3 +2361,4 @@ def main():
             webview.create_window('FOREST GUARD | Ground · Air · AI',url,width=1440,height=950,min_size=(950,650));webview.start()
     finally:srv.shutdown();srv.server_close();app.shutdown()
 if __name__=='__main__':main()
+
