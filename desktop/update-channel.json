@@ -1,18 +1,20 @@
 {
-  "version": "1.5.0",
-  "commit": "b2a3ce0e6f588747346d843b0358a5f7107017d5",
+  "version": "1.5.2",
+  "commit": "f0fd92b9deaae0f3421d086d95e769cb6bbae8a9",
   "files": {
     "forestguard.py": {
-      "size": 107477,
-      "sha256": "67c418fefd14841e0a2f3b8836e70c0f3e0178eaa38080f22628d5e2c21ddf26"
+      "size": 153566,
+      "sha256": "6cceb2caf892193045862337cdef911b81bdb1300613c5089d487552ce03a2f8"
     },
     "index.html": {
-      "size": 139765,
-      "sha256": "1a2aced21e2fd5aa865003b50b096594113c8196fe49fd57ed0ea6afd566c101"
+      "size": 147145,
+      "sha256": "6522d954603fdec99e7e35c3fe0c52561c6b5be7951da85ba09c67af1a187dd0"
     },
     "desktop-version.json": {
       "size": 20,
-      "sha256": "4d4b8e198e9f271685f34d7263140854de18f922c7a02ac322763aa21b4ddbeb"
+      "sha256": "43da03a614d21b5abea85c375d6eca2b4a640d45ef3ec5e7676d2f03af727d60"
     }
-  }
+  },
+  "flight_validation": "SITL and physical validation pending; distribution is not flight approval",
+  "release_notes": "docs/FORESTGUARD_1.5.2_RELEASE.md"
 }
