@@ -1,0 +1,20 @@
+{
+  "version": "1.5.7",
+  "commit": "e93b9865a23d55a11cc93b1a2e8a7987fbc870a0",
+  "files": {
+    "forestguard.py": {
+      "size": 162006,
+      "sha256": "8b1381885c7381bd0bf95e76d4aaccc3d3308ed4a1a6b4e87f223e49a32a40ec"
+    },
+    "index.html": {
+      "size": 154368,
+      "sha256": "334cca7cb079e0c5d02add1530bcfb2e83b729424febc6c2983cd9d04cbb6f93"
+    },
+    "desktop-version.json": {
+      "size": 20,
+      "sha256": "60b3e6849a41a4f570928d1c1ef81803ad5602db540565aa0f65c01f227658bf"
+    }
+  },
+  "flight_validation": "31 desktop tests passed; actual USB FTP, SITL and propeller-free ground verification pending; not flight approval",
+  "release_notes": "docs/FORESTGUARD_1.5.7_RELEASE.md"
+}

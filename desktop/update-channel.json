@@ -1,10 +1,10 @@
 {
-  "version": "1.5.6",
-  "commit": "bf73312dd18d736d914d2ff5a5111b64995b1018",
+  "version": "1.5.7",
+  "commit": "e93b9865a23d55a11cc93b1a2e8a7987fbc870a0",
   "files": {
     "forestguard.py": {
-      "size": 160214,
-      "sha256": "6467b8a03c514ce339587d878c5598c3136ae71676b7126970b0bc1626e1c225"
+      "size": 162006,
+      "sha256": "8b1381885c7381bd0bf95e76d4aaccc3d3308ed4a1a6b4e87f223e49a32a40ec"
     },
     "index.html": {
       "size": 154368,
@@ -12,9 +12,9 @@
     },
     "desktop-version.json": {
       "size": 20,
-      "sha256": "a2b8387d2440d8d158cb384649d130e78d477eec01c1387bc009281181971586"
+      "sha256": "60b3e6849a41a4f570928d1c1ef81803ad5602db540565aa0f65c01f227658bf"
     }
   },
-  "flight_validation": "Lua local-count and mock tests passed; SITL and propeller-free hardware validation pending; distribution is not flight approval",
-  "release_notes": "docs/FORESTGUARD_1.5.6_RELEASE.md"
+  "flight_validation": "31 desktop tests passed; actual USB FTP, SITL and propeller-free ground verification pending; not flight approval",
+  "release_notes": "docs/FORESTGUARD_1.5.7_RELEASE.md"
 }
