@@ -838,7 +838,16 @@ import time
 
 
 S1 = (45.746251, 21.228425)
-MAX_DISTANCE_M = 100.0
+MAX_DISTANCE_M = 100.0  # default; not a flight authorization
+MAX_CONFIGURED_DISTANCE_M = 5000.0
+
+def mission_distance_limit(value):
+    if isinstance(value,bool):raise ValueError('Maximum mission distance must be 1–5000 m')
+    try:limit=float(value)
+    except (TypeError,ValueError):raise ValueError('Maximum mission distance must be 1–5000 m') from None
+    if not math.isfinite(limit) or not 1<=limit<=MAX_CONFIGURED_DISTANCE_M:
+        raise ValueError('Maximum mission distance must be 1–5000 m')
+    return limit
 TAKEOFF_M = 8.0
 ORBIT_RADIUS_M = 3.0
 
@@ -917,7 +926,7 @@ class FieldMission:
         self.o.emit('busy',False)
         self.transition('IDLE',now)
 
-    def start(self, now, target=None, hold_seconds=0, altitude_m=TAKEOFF_M, camera_plan=None):
+    def start(self, now, target=None, hold_seconds=0, altitude_m=TAKEOFF_M, camera_plan=None, max_distance_m=MAX_DISTANCE_M):
         o=self.o
         if now<self.ground_cancel_until:
             o.log('Field mission refused: wait for earlier arming cancellation to settle.');return
@@ -962,15 +971,17 @@ class FieldMission:
         try:self.items=build_plan(self.origin,self.target,hold_seconds,altitude_m)
         except ValueError as exc:o.log('Field mission refused: '+str(exc));return
         longest=max(distance_m(self.origin,point) for kind,point,_ in self.items if kind!='RTL')
-        if longest>MAX_DISTANCE_M:
-            o.log(f'Field mission refused: farthest point {longest:.1f} m from launch (limit 100 m).');return
+        try:limit=mission_distance_limit(max_distance_m)
+        except ValueError as exc:o.log('Field mission refused: '+str(exc));return
+        if longest>limit:
+            o.log(f'Field mission refused: farthest point {longest:.1f} m from launch (limit {limit:g} m).');return
         self.camera_plan=dict(camera_plan);self.camera_ack=False
         o.run_id=time.strftime('%Y%m%d_%H%M%S')
         o.active=True
         o.emit('busy',True)
         o.emit('home',self.origin)
         o.event('real_mission_start',sensor='S1',origin=self.origin,target=self.target,
-                farthest_m=longest,plan=self.items)
+                farthest_m=longest,max_distance_m=limit,plan=self.items)
         o.log(f'Launch GPS saved: {self.origin[0]:.7f}, {self.origin[1]:.7f}. Uploading onboard AUTO mission.')
         o.c.mav.mission_count_send(o.system,o.component,len(self.items),0)
         self.upload_last=-1
@@ -1345,7 +1356,7 @@ class State:
                 if isinstance(pending,dict) and pending.get('camera'):self.photo_sync_pending=pending
         except (OSError,ValueError):pass
         self.camera_sync_lock=threading.Lock()
-        self.settings={'diameter':500,'interval':900,'camera':'','mission_defaults':{'resolution':3,'chunk':512,'count':1,'scope':'sensor','altitude_m':15,'hold_seconds':25,'duration':120,'interval':10,'analyse':True},'auto_analyse':True,'source_modes':{'manual':'visual','camera':'integrated','sensor':'integrated'},'source_auto':{'manual':True,'camera':True,'sensor':True},'weather_enabled':True,'periodic_enabled':True,'fire_history_enabled':False,'notifications_enabled':True,'simulation_enabled':False,'sensor_ip':'','aircraft_port':'COM11','aircraft_baud':115200,'visual_policy':'consensus'}
+        self.settings={'diameter':500,'interval':900,'camera':'','mission_defaults':{'resolution':3,'chunk':512,'count':1,'scope':'sensor','max_distance_m':100,'altitude_m':15,'hold_seconds':25,'duration':120,'interval':10,'analyse':True},'auto_analyse':True,'source_modes':{'manual':'visual','camera':'integrated','sensor':'integrated'},'source_auto':{'manual':True,'camera':True,'sensor':True},'weather_enabled':True,'periodic_enabled':True,'fire_history_enabled':False,'notifications_enabled':True,'simulation_enabled':False,'sensor_ip':'','aircraft_port':'COM11','aircraft_baud':115200,'visual_policy':'consensus'}
         self.environmental_status={'status':'WAITING','detail':'Awaiting environmental analysis','at':now()};self.environmental_thread=None
         self.flight_archive=FlightArchive(self)
         self.config=self.folder/'settings.json'
@@ -1833,7 +1844,7 @@ class State:
         recent_seconds=self.rows('SELECT seconds FROM visual_results ORDER BY stamp DESC LIMIT 30')
         operations=self.rows('SELECT * FROM operation_records ORDER BY started_utc DESC LIMIT 100')
         for op in operations:op['metadata']=json.loads(op['metadata'])
-        return {'environmental':self.environmental_snapshot(),'connections':self.connections(),'sensors':sensors,'zones':self.rows('SELECT * FROM zones'),'weather':latest,'weather_status':self.weather_status.copy(),'events':self.rows('SELECT * FROM app_events ORDER BY stamp DESC LIMIT 100'),'visuals':results,'energy':self.rows('SELECT * FROM energy_readings ORDER BY stamp DESC LIMIT 100'),'operations':operations,'lan_addresses':self.lan_addresses(),'observations':self.rows('SELECT * FROM observation_context ORDER BY rowid DESC LIMIT 100'),'settings':self.settings.copy(),'monitor':self.monitor,'wireless':self.wireless is not None,'serial':bool(self.serial_worker and self.serial_worker.is_alive()),'phone_url':self.phone_url,'model':self.model_status,'camera':('Last frame stale' if self.camera_status=='Live frame received' and time.monotonic()-self.camera_last_at>10 else self.camera_status),'average_seconds':sum(r['seconds'] for r in recent_seconds)/len(recent_seconds) if recent_seconds else None}
+        return {'environmental':self.environmental_snapshot(),'connections':self.connections(),'sensors':sensors,'zones':self.rows('SELECT * FROM zones'),'weather':latest,'weather_status':self.weather_status.copy(),'events':self.rows('SELECT * FROM app_events ORDER BY stamp DESC LIMIT 100'),'visuals':results,'energy':self.rows('SELECT * FROM energy_readings ORDER BY stamp DESC LIMIT 100'),'operations':operations,'lan_addresses':self.lan_addresses(),'observations':self.rows('SELECT * FROM observation_context ORDER BY rowid DESC LIMIT 100'),'settings':self.settings.copy(),'monitor':self.monitor,'wireless':self.wireless is not None,'wifi_token_saved':self.wifi_token_path().is_file(),'serial':bool(self.serial_worker and self.serial_worker.is_alive()),'phone_url':self.phone_url,'model':self.model_status,'camera':('Last frame stale' if self.camera_status=='Live frame received' and time.monotonic()-self.camera_last_at>10 else self.camera_status),'average_seconds':sum(r['seconds'] for r in recent_seconds)/len(recent_seconds) if recent_seconds else None}
     def visual_records(self,offset=0,limit=10):
         offset=max(0,int(offset));limit=max(1,min(50,int(limit)))
         with self.connect() as db:
@@ -1934,11 +1945,29 @@ class State:
             temp.write_text(str(base+count-1),encoding='ascii');os.replace(temp,self.camera_id_file)
             return base
 
+    def save_mission_defaults(self,d):
+        with self.lock:
+            data={**self.settings.get('mission_defaults',{}),**d}
+            altitude=float(data.get('altitude_m',15))
+            if not math.isfinite(altitude) or not 8<=altitude<=30:
+                raise ValueError('Altitude 8–30 m required')
+            resolution,chunk,count=camera_request_options(data)
+            scope=data.get('scope','sensor')
+            if scope not in ('sensor','all'):raise ValueError('Invalid capture scope')
+            limit=mission_distance_limit(data.get('max_distance_m',MAX_DISTANCE_M))
+            updated={**self.settings.get('mission_defaults',{}),'altitude_m':altitude,
+                'resolution':resolution,'chunk':chunk,'count':count,'scope':scope,'max_distance_m':limit}
+            if 'analyse' in d:updated['analyse']=bool(d['analyse'])
+            self.settings['mission_defaults']=updated
+            self.save_settings({})
+            return updated
+
     def enable_flight(self,d):
         if getattr(self,'ground_only',False):raise ValueError('Ground-test mode: flight dispatch disabled')
         if d.get('validated') is not True:
             raise ValueError('Confirm SITL, ground validation and physical preflight first')
         altitude=float(d['altitude_m']);hold=90
+        limit=mission_distance_limit(d.get('max_distance_m', self.settings.get('mission_defaults',{}).get('max_distance_m',MAX_DISTANCE_M)))
         resolution,chunk,count=camera_request_options(d)
         scope=d.get('scope','sensor')
         if scope not in ('sensor','all'):raise ValueError('Invalid capture scope')
@@ -1972,11 +2001,11 @@ class State:
                     raise ValueError('Aircraft changed during camera check')
                 self.settings['mission_defaults']={**self.settings.get('mission_defaults',{}),
                     'altitude_m':altitude,'hold_seconds':hold,'analyse':bool(d.get('analyse',True)),
-                    'resolution':resolution,'chunk':chunk,'count':count,'scope':scope}
+                    'resolution':resolution,'chunk':chunk,'count':count,'scope':scope,'max_distance_m':limit}
                 self.save_settings({})
                 self.flight_options={'target':(loc['latitude'],loc['longitude']),
                     'altitude_m':altitude,'hold_seconds':hold,'analyse':bool(d.get('analyse',True)),
-                    'camera_plan':plan}
+                    'camera_plan':plan,'max_distance_m':limit}
                 self.flight_enabled=True
                 self.flight_status='Waiting for one authenticated S1 MOTION event'
         finally:
@@ -2122,7 +2151,7 @@ class State:
                             recovery.cancel('Paused for mission dispatch')
                             with self.lock:self.flight_options=dict(payload)
                             field.start(time.monotonic(),target=payload['target'],hold_seconds=payload['hold_seconds'],
-                                        altitude_m=payload['altitude_m'],camera_plan=payload['camera_plan'])
+                                        altitude_m=payload['altitude_m'],camera_plan=payload['camera_plan'],max_distance_m=payload.get('max_distance_m',MAX_DISTANCE_M))
                             with self.lock:self.flight_dispatch_pending=False
                         elif action=='RTL' and not getattr(self,'ground_only',False) and owner.armed and time.monotonic()-owner.hb_at<3:
                             mapping=c.mode_mapping() or {}
@@ -2168,9 +2197,39 @@ class State:
         for srv in self.wireless:
             srv.shutdown();srv.server_close();self.services.remove(srv)
         self.wireless=None
-    def start_wifi(self,token):
-        if self.wireless:return
-        if len(token)<24 or token=='YOUR_PRIVATE_TEST_TOKEN':raise ValueError('Use the private token already configured in ESP32')
+    def wifi_token_path(self):return self.folder/'sensor_wifi_token.dpapi'
+    def validate_wifi_token(self,token):
+        if not isinstance(token,str) or not 24<=len(token)<=256 or not token.isascii() or not token.isprintable() or token=='YOUR_PRIVATE_TEST_TOKEN':
+            raise ValueError('Use the private token already configured in ESP32')
+        return token
+    def save_wifi_token(self,token):
+        token=self.validate_wifi_token(token)
+        encrypted=_camera_key_dpapi(token.encode('utf-8'),True)
+        path=self.wifi_token_path()
+        tmp=None
+        try:
+            with tempfile.NamedTemporaryFile(dir=path.parent,suffix='.partial',delete=False) as f:
+                tmp=Path(f.name);f.write(encrypted);f.flush();os.fsync(f.fileno())
+            os.replace(tmp,path)
+        finally:
+            if tmp is not None:tmp.unlink(missing_ok=True)
+    def load_wifi_token(self):
+        path=self.wifi_token_path()
+        if not path.is_file():raise ValueError('Enter your existing ESP32 token once')
+        blob=path.read_bytes()
+        if not 0<len(blob)<=16384:raise ValueError('Saved ESP32 token is invalid; enter it again')
+        try:return self.validate_wifi_token(_camera_key_dpapi(blob,False).decode('utf-8'))
+        except (ValueError,OSError) as exc:raise ValueError('Saved ESP32 token could not be unlocked; enter it again') from exc
+    def forget_wifi_token(self):
+        if self.wireless:raise ValueError('Stop the Wi-Fi listener before forgetting its token')
+        self.wifi_token_path().unlink(missing_ok=True)
+        self.event('wireless_token_forgotten',detail='Saved credential removed')
+    def start_wifi(self,token=''):
+        if self.wireless:
+            if token:raise ValueError('Stop the active Wi-Fi listener before replacing its token')
+            return
+        supplied=bool(token)
+        token=self.validate_wifi_token(token) if supplied else self.load_wifi_token()
         app=self
         class Receiver(BaseHTTPRequestHandler):
             def log_message(self,*a):pass
@@ -2201,6 +2260,11 @@ class State:
         http=ThreadingHTTPServer(('0.0.0.0',8766),Receiver)
         try:udp=socketserver.ThreadingUDPServer(('0.0.0.0',8767),Discovery)
         except Exception:http.server_close();raise
+        if supplied and os.name=='nt':
+            try:self.save_wifi_token(token)
+            except Exception:
+                http.server_close();udp.server_close()
+                raise ValueError('Windows could not securely save the ESP32 token')
         self.wireless=(http,udp);self.services.extend(self.wireless)
         for srv in self.wireless:threading.Thread(target=srv.serve_forever,daemon=True).start()
         self.event('wireless_listener_started',detail='Awaiting authentic S1 event')
@@ -2328,13 +2392,21 @@ def serve(app,port=0):
                 elif p=='/api/devices':app.device_settings(d)
                 elif p=='/api/aircraft/connect':app.start_aircraft(d)
                 elif p=='/api/aircraft/disconnect':app.stop_aircraft()
+                elif p=='/api/flight/settings':r=app.save_mission_defaults(d)
                 elif p=='/api/flight/enable':r=app.enable_flight(d)
                 elif p=='/api/flight/disable':r=app.disable_flight()
                 elif p=='/api/flight/sitl-trigger':r=app.sitl_trigger()
                 elif p=='/api/flight/rtl':r=app.flight_rtl()
                 elif p=='/api/aircraft/install':app.install_telemetry()
                 elif p=='/api/wifi/stop':app.stop_wifi()
-                elif p=='/api/wifi':app.start_wifi(d['token'])
+                elif p=='/api/wifi':app.start_wifi(d.get('token',''));r={'saved':app.wifi_token_path().is_file()}
+                elif p=='/api/wifi/forget':app.forget_wifi_token()
+                elif p=='/api/ui/notice':
+                    detail=str(d.get('message',''))[:1000]
+                    # Never store credential-looking tokens in the event timeline.
+                    detail=re.sub(r'(?i)\b[0-9a-f]{24,}\b','[redacted]',detail)
+                    detail=re.sub(r'(?i)([?&](?:token|key)=)[^&\s]+',r'\1[redacted]',detail)
+                    if detail:app.event('ui_error' if d.get('error') is True else 'ui_notice',detail=detail)
                 elif p=='/api/serial':app.start_serial(d['port'])
                 elif p=='/api/phone':r={'url':app.start_phone(d['host'],int(d['port']))}
                 elif p=='/api/camera':

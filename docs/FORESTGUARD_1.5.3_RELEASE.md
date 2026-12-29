@@ -1,0 +1,12 @@
+# ForestGuard 1.5.3 — desktop usability and persistent preferences
+Date: 2026-12-29. Follow-up to 1.5.2 field feedback.
+
+- Mission setup: Maximum Mission Distance (m), 1–5000 m; default 100 m. The selected limit is rechecked against every planned waypoint using the actual launch position before upload. This is a desktop planning limit, not legal flight permission or a replacement for flight-controller geofence, battery, RC/GCS failsafes or arming checks. Existing aircraft safeguards are unchanged. No range or endurance claim.
+- Mission altitude, resolution, UART chunk, image count, scope and distance now save when changed, without enabling dispatch; Save settings now is also available. Safety confirmation is never persisted. A dispatched mission retains its own settings.
+- Image analysis result, smoke score and linked context now sit immediately beside the image workspace; the flight archive is below the analysis workspace. No model or decision policy changes.
+- Wi-Fi sensor credential is saved after first successful listener setup using Windows per-user DPAPI; blank input reuses the saved credential. The UI shows saved status, not the secret. Stop the listener before forgetting or replacing it. The Arduino firmware and network authentication protocol are unchanged; no secret is included in the repository or release.
+- Notifications are visible inside open dialogs and remain for 15 seconds. UI errors/notices are written to the existing SQLite action history; token-looking strings are redacted. This improves visibility of errors including the previously observed Lua-opening failure; it does not claim that the specific MAVFTP failure itself was reproduced or fixed.
+
+Changes: desktop/distribution/forestguard.py, index.html, desktop-version.json, test_desktop_preferences.py; release metadata and this note. Update channel preserves user data, captures, settings, launcher and model; existing updater backup and 1.5.2 manifest retained. No ESP32 or Lua update required.
+
+Validation: 18 existing mock arrival/camera tests + 5 new preference, credential (mock DPAPI), distance validation and authenticated action-history tests passed; Python compilation and Node JS syntax passed. Browser rendering test blocked because local Chromium executable is unavailable; actual Windows WebView/DPAPI, SITL, and propeller-free hardware validation are pending. Distribution is not flight approval. Verify saved settings, token reuse and dialog error visibility on Windows; validate applicable operation limits and flight safety independently before use.
