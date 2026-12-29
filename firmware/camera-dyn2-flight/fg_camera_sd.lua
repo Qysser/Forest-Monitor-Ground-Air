@@ -68,7 +68,10 @@ local function num(v)
   end
   return tonumber(v)
 end
-local function gps_sample()
+-- ArduPilot 4.6.2 limits each chunk to 100 local variables.
+-- Keep private helper functions in one local table rather than 17 top-level locals.
+local helpers = {}
+function helpers.gps_sample()
   local sensor = gps:primary_sensor()
   local fix = num(gps:status(sensor)) or 0
   local age = num(gps:last_fix_time_ms(sensor))
@@ -88,13 +91,13 @@ local function gps_sample()
     yaw_deg = nil -- not exposed by every ArduPilot firmware build
   }
 end
-local function jnumber(x)
+function helpers.jnumber(x)
   if x == nil or x ~= x or x == math.huge or x == -math.huge then return "null" end
   return tostring(x)
 end
 -- ArduPilot's Lua uses 32-bit integers/floats. Keep both 16-bit halves exact;
 -- tonumber("4294967295") and (b * 65536 + a) cannot be compared reliably.
-local function decimal_u32_halves(s)
+function helpers.decimal_u32_halves(s)
   if #s < 1 or #s > 10 or not s:match("^%d+$") then return nil end
   local hi, lo = 0, 0
   for i = 1, #s do
@@ -106,12 +109,12 @@ local function decimal_u32_halves(s)
   end
   return hi, lo
 end
-local function close_file()
+function helpers.close_file()
   if file then pcall(function() file:close() end); file = nil end
   if readback then pcall(function() readback:close() end); readback = nil end
 end
-local function failed(reason)
-  close_file()
+function helpers.failed(reason)
+  helpers.close_file()
   state = "idle"
   if auto_inflight then plan_fault = true end
   auto_inflight, fault_latched = false, true
@@ -119,7 +122,7 @@ local function failed(reason)
   say("FAILED " .. tostring(seq) .. " " .. reason .. "; reset camera devices", 3)
   -- The ESP retains the frame until DONE. The incomplete JPG has no JSON marker.
 end
-local function start_capture(new_seq, automatic)
+function helpers.start_capture(new_seq, automatic)
   if fault_latched or state ~= "idle" then return false end
   local size = automatic and plan.chunk or num(param:get("SCR_USER2"))
   if size == 0 then size = DEFAULT_CHUNK end
@@ -142,27 +145,27 @@ local function start_capture(new_seq, automatic)
   seq, state, offset, line = new_seq, "configure", 0, ""
   started_ms, ready_ms, written_ms = 0, 0, 0
   location_data = nil
-  if not send(string.format("FG1 CFG %d %d %d", seq, CHUNK, resolution_id)) then failed("UART CFG TX")
+  if not send(string.format("FG1 CFG %d %d %d", seq, CHUNK, resolution_id)) then helpers.failed("UART CFG TX")
   else deadline = now() + TIMEOUT; say(string.format("config %d chunk=%d res=%d", seq, CHUNK, resolution_id)); return true end
   return false
 end
-local function request_chunk()
+function helpers.request_chunk()
   local n = math.min(CHUNK, length - offset)
   state, line, bytes, remaining = "header", "", "", 0
   if not send(string.format("FG1 GET %d %d %d", seq, offset, n)) then
-    failed("UART TX")
+    helpers.failed("UART TX")
   else deadline = now() + TIMEOUT end
 end
-local function metadata()
+function helpers.metadata()
   local m = location_data or {}
   local fields = {
     '  "schema": "forestguard.camera.v1",',
     '  "capture_sequence": ' .. seq .. ',',
     '  "image": "FG_' .. string.format("%06d", seq) .. '.jpg",',
     '  "capture_trigger": "' .. capture_trigger .. '",',
-    '  "mission_hold_index": ' .. jnumber(capture_item) .. ',',
-    '  "mission_id": ' .. jnumber(capture_plan_id) .. ',',
-    '  "capture_ordinal": ' .. jnumber(capture_ordinal) .. ',',
+    '  "mission_hold_index": ' .. helpers.jnumber(capture_item) .. ',',
+    '  "mission_id": ' .. helpers.jnumber(capture_plan_id) .. ',',
+    '  "capture_ordinal": ' .. helpers.jnumber(capture_ordinal) .. ',',
 
     '  "bytes": ' .. length .. ',',
     '  "width_px": ' .. width .. ',',
@@ -178,43 +181,43 @@ local function metadata()
     '  "sd_verify_ms": ' .. math.floor(now() - written_ms) .. ',',
     '  "adler32": ' .. expected_hash_text .. ',',
     '  "esp_uptime_ms_at_ack": ' .. cam_ms .. ',',
-    '  "fc_uptime_ms_at_ack": ' .. jnumber(m.fc_uptime_ms) .. ',',
-    '  "gps_week_at_ack": ' .. jnumber(m.gps_week) .. ',',
-    '  "gps_week_ms_at_ack": ' .. jnumber(m.gps_week_ms) .. ',',
-    '  "gps_fix_type_at_ack": ' .. jnumber(m.fix) .. ',',
+    '  "fc_uptime_ms_at_ack": ' .. helpers.jnumber(m.fc_uptime_ms) .. ',',
+    '  "gps_week_at_ack": ' .. helpers.jnumber(m.gps_week) .. ',',
+    '  "gps_week_ms_at_ack": ' .. helpers.jnumber(m.gps_week_ms) .. ',',
+    '  "gps_fix_type_at_ack": ' .. helpers.jnumber(m.fix) .. ',',
     '  "gps_valid_at_ack": ' .. tostring(m.lat ~= nil and m.lon ~= nil and m.fix>=3 and m.fix_age_ms>=0 and m.fix_age_ms<=2000) .. ',',
-    '  "gps_fix_age_ms_at_ack": ' .. jnumber(m.fix_age_ms) .. ',',
-    '  "latitude_deg_at_ack": ' .. jnumber(m.lat) .. ',',
-    '  "longitude_deg_at_ack": ' .. jnumber(m.lon) .. ',',
-    '  "altitude_m_amsl_at_ack": ' .. jnumber(m.alt_m_amsl) .. ',',
-    '  "fc_yaw_deg_at_ack": ' .. jnumber(m.yaw_deg) .. ',',
+    '  "gps_fix_age_ms_at_ack": ' .. helpers.jnumber(m.fix_age_ms) .. ',',
+    '  "latitude_deg_at_ack": ' .. helpers.jnumber(m.lat) .. ',',
+    '  "longitude_deg_at_ack": ' .. helpers.jnumber(m.lon) .. ',',
+    '  "altitude_m_amsl_at_ack": ' .. helpers.jnumber(m.alt_m_amsl) .. ',',
+    '  "fc_yaw_deg_at_ack": ' .. helpers.jnumber(m.yaw_deg) .. ',',
     '  "location_note": "FC estimate sampled at image ACK; not verified exposure position or camera pointing",',
     '  "complete": true'
   }
   return "{\n" .. table.concat(fields, "\n") .. "\n}\n"
 end
-local function save_metadata()
+function helpers.save_metadata()
   if readback then readback:close(); readback = nil end
   local meta, why = io.open(json_path, "wb")
-  if not meta then failed("SD metadata: " .. tostring(why)); return end
+  if not meta then helpers.failed("SD metadata: " .. tostring(why)); return end
   local ok, err = pcall(function()
-    assert(meta:write(metadata()))
+    assert(meta:write(helpers.metadata()))
     assert(meta:flush())
     assert(meta:close())
   end)
   if not ok then
     pcall(function() meta:close() end)
-    failed("SD metadata write: " .. tostring(err)); return
+    helpers.failed("SD metadata write: " .. tostring(err)); return
   end
   -- Release the ESP frame ONLY after the complete JPG and JSON were saved.
   state, release_retries = "release", 0
   send("FG1 DONE " .. seq)
   deadline = now() + TIMEOUT
 end
-local function verify_step()
+function helpers.verify_step()
   local ok, chunk = pcall(function() return readback:read(math.min(VERIFY_LIMIT, length - read_count)) end)
-  if not ok then failed("SD readback error"); return end
-  if not chunk or #chunk == 0 then failed("SD readback truncated"); return end
+  if not ok then helpers.failed("SD readback error"); return end
+  if not chunk or #chunk == 0 then helpers.failed("SD readback truncated"); return end
   if read_count == 0 then read_first = chunk:sub(1, 2) end
   read_last = (read_last .. chunk):sub(-2)
   for i = 1, #chunk do
@@ -226,18 +229,18 @@ local function verify_step()
   if read_count == length then
     if read_b ~= expected_hi or read_a ~= expected_lo or
        read_first ~= "\255\216" or read_last ~= "\255\217" then
-      failed("SD readback mismatch")
-    else save_metadata() end
+      helpers.failed("SD readback mismatch")
+    else helpers.save_metadata() end
   end
 end
-local function finish()
+function helpers.finish()
   if first_two ~= "\255\216" or last_two ~= "\255\217" then
-    failed("JPEG markers invalid")
+    helpers.failed("JPEG markers invalid")
     return
   end
   if b ~= expected_hi or a ~= expected_lo then
     say(string.format("HASH got %d/%d want %d/%d", b, a, expected_hi, expected_lo), 4)
-    failed("Adler32 mismatch")
+    helpers.failed("Adler32 mismatch")
     return
   end
   local ok, err = pcall(function()
@@ -245,14 +248,14 @@ local function finish()
     assert(file:close())
   end)
   file = nil
-  if not ok then failed("SD close: " .. tostring(err)); return end
+  if not ok then helpers.failed("SD close: " .. tostring(err)); return end
   readback = io.open(jpg_path, "rb")
-  if not readback then failed("SD readback open"); return end
+  if not readback then helpers.failed("SD readback open"); return end
   written_ms = now()
   state, read_count, read_a, read_b, read_first, read_last = "verify", 0, 1, 0, "", ""
   deadline = now() + TIMEOUT
 end
-local function on_line(s)
+function helpers.on_line(s)
   local baud, chunk, cam_ready, profile = s:match("^FG1 INFO (%d+) (%d+) (%d+) (%d+) DYN2$")
   if info_pending and state == "idle" and baud then
     info_pending = false
@@ -270,41 +273,41 @@ local function on_line(s)
   local cfg_id, cfg_size, cfg_res = s:match("^FG1 CFGOK (%d+) (%d+) (%d+)$")
   if state == "configure" and cfg_id then
     if tonumber(cfg_id) ~= seq or tonumber(cfg_size) ~= CHUNK or tonumber(cfg_res) ~= resolution_id then
-      failed("configuration mismatch"); return
+      helpers.failed("configuration mismatch"); return
     end
     if auto_inflight and (not plan or not arrival_ok(active_hold)) then
-      failed("arrival lost before exposure"); return
+      helpers.failed("arrival lost before exposure"); return
     end
     state = "ready"
     started_ms = now()
     config_ack_ms = math.floor(started_ms - config_started_ms)
-    if not send("FG1 CAP " .. seq) then failed("UART CAP TX"); return end
+    if not send("FG1 CAP " .. seq) then helpers.failed("UART CAP TX"); return end
     deadline = now() + TIMEOUT
     say(string.format("request %d chunk=%d res=%d", seq, CHUNK, resolution_id))
     return
   end
   local id, n, w, h, u, hash, active_chunk, active_res = s:match("^FG1 READY (%d+) (%d+) (%d+) (%d+) (%d+) (%d+) (%d+) (%d+)$")
   if state == "ready" and id and tonumber(id) == seq then
-    if tonumber(active_chunk) ~= CHUNK or tonumber(active_res) ~= resolution_id then failed("READY configuration mismatch"); return end
+    if tonumber(active_chunk) ~= CHUNK or tonumber(active_res) ~= resolution_id then helpers.failed("READY configuration mismatch"); return end
     length, width, height, cam_ms = tonumber(n), tonumber(w), tonumber(h), tonumber(u)
     expected_hash_text = hash
-    expected_hi, expected_lo = decimal_u32_halves(hash)
-    if not expected_hi then failed("invalid image checksum"); return end
-    if length < 4 or length > MAX_BYTES or width ~= expected_width or height ~= expected_height then failed("invalid JPEG size"); return end
+    expected_hi, expected_lo = helpers.decimal_u32_halves(hash)
+    if not expected_hi then helpers.failed("invalid image checksum"); return end
+    if length < 4 or length > MAX_BYTES or width ~= expected_width or height ~= expected_height then helpers.failed("invalid JPEG size"); return end
     ready_ms = now()
-    location_data = gps_sample()
+    location_data = helpers.gps_sample()
     say(string.format("ESP READY %d %dB %dx%d", seq, length, width, height))
     file = io.open(jpg_path, "wb")
-    if not file then failed("SD open"); return end
+    if not file then helpers.failed("SD open"); return end
     offset, a, b, first_two, last_two = 0, 1, 0, "", ""
-    request_chunk()
+    helpers.request_chunk()
     return
   end
   local sid, off, count, sum = s:match("^FG1 DATA (%d+) (%d+) (%d+) (%d+)$")
   if state == "header" and sid then
     remaining = math.min(CHUNK, length - offset)
     if tonumber(sid) ~= seq or tonumber(off) ~= offset or tonumber(count) ~= remaining then
-      failed("chunk header"); return
+      helpers.failed("chunk header"); return
     end
     expected_sum = tonumber(sum)
     chunk_sum = 0
@@ -327,25 +330,25 @@ local function on_line(s)
     say(string.format("TIMING %d ack=%d write=%d verify+release=%d ms", seq, math.floor(ready_ms-started_ms), math.floor(written_ms-ready_ms), math.floor(now()-written_ms)))
     return
   end
-  if s:match("^FG1 ERR ") then failed(s:sub(5)) end
+  if s:match("^FG1 ERR ") then helpers.failed(s:sub(5)) end
 end
-local function on_chunk()
+function helpers.on_chunk()
   local chunk = bytes
-  if #chunk ~= remaining or chunk_sum ~= expected_sum then failed("chunk checksum"); return end
+  if #chunk ~= remaining or chunk_sum ~= expected_sum then helpers.failed("chunk checksum"); return end
   local ok, err = pcall(function() assert(file:write(chunk)) end)
-  if not ok then failed("SD write: " .. tostring(err)); return end
+  if not ok then helpers.failed("SD write: " .. tostring(err)); return end
   if offset == 0 then first_two = chunk:sub(1, 2) end
   last_two = (last_two .. chunk):sub(-2)
   offset = offset + #chunk
-  if offset == length then finish() else request_chunk() end
+  if offset == length then helpers.finish() else helpers.request_chunk() end
 end
-local function poll_uart()
+function helpers.poll_uart()
   -- Read in bounded blocks; per-byte UART calls exceeded the 4.6 VM budget.
   local count = math.floor(math.min(num(port:available()) or 0, RX_LIMIT))
   if count == 0 then return end
   local data = port:readstring(count)
   if not data then
-    if state ~= "idle" then failed("UART read") end
+    if state ~= "idle" then helpers.failed("UART read") end
     return
   end
   local i = 1
@@ -363,13 +366,13 @@ local function poll_uart()
       end
       bytes = bytes .. part
       i = i + take
-      if #bytes == remaining then on_chunk() end
+      if #bytes == remaining then helpers.on_chunk() end
     else
       local newline = data:find("\n", i, true)
       if newline then
         line = line .. data:sub(i, newline - 1)
         line = line:gsub("\r$", "")
-        if #line > 0 and #line <= 120 then on_line(line) end
+        if #line > 0 and #line <= 120 then helpers.on_line(line) end
         line = ""
         i = newline + 1
       else
@@ -380,13 +383,13 @@ local function poll_uart()
     end
   end
 end
-local function item_matches(idx, expected)
+function helpers.item_matches(idx, expected)
   local item = mission:get_item(idx)
   return item and item:command() == expected.cmd and item:x() == expected.x
      and item:y() == expected.y and math.abs(item:z() - expected.z) < 0.1
      and item:frame() == expected.frame and math.abs(item:param1()-expected.p1)<0.2
 end
-local function read_plan(token)
+function helpers.read_plan(token)
   if mission:num_commands() ~= AUTO_ITEMS or state ~= "idle" or fault_latched or not profile_ok or now()-ping_at>3000 then return nil end
   local n, res, chunk, base = num(param:get("SCR_USER4")), num(param:get("SCR_USER3")),
     num(param:get("SCR_USER2")), num(param:get("SCR_USER6"))
@@ -410,13 +413,13 @@ local function read_plan(token)
   return {token=token,count=math.abs(n), signed_count=n, res=res,chunk=chunk,next_id=base,
           holds=holds,accepted=now(),seen={},last_index=1}
 end
-local function in_hold(idx)
+function helpers.in_hold(idx)
   return plan and idx and plan.holds[idx] and arming:is_armed() and vehicle:get_mode()==AUTO_MODE
     and mission:num_commands()==AUTO_ITEMS and num(mission:get_current_nav_index())==idx
-    and mission:get_current_nav_id()==AUTO_HOLD_COMMAND and item_matches(idx,plan.holds[idx])
+    and mission:get_current_nav_id()==AUTO_HOLD_COMMAND and helpers.item_matches(idx,plan.holds[idx])
 end
 arrival_ok=function(idx)
-  if not in_hold(idx) then return false end
+  if not helpers.in_hold(idx) then return false end
   local sensor=gps:primary_sensor()
   local age=now()-(num(gps:last_fix_time_ms(sensor)) or -1e9)
   if (num(gps:status(sensor)) or 0)<3 or age<0 or age>2000 then return false end
@@ -435,8 +438,8 @@ arrival_ok=function(idx)
 end
 abort_plan=function(reason)
   local idx=active_hold
-  local can_return=in_hold(idx)
-  if state~="idle" and auto_inflight then failed(reason) end
+  local can_return=helpers.in_hold(idx)
+  if state~="idle" and auto_inflight then helpers.failed(reason) end
   say("PLAN STOP "..reason,3)
   -- Only advance to the *existing* RTL item if the current authorized AUTO
   -- hold is still active and its final item remains RTL. Never override mode.
@@ -453,23 +456,23 @@ local function update()
   -- Discard operator changes while armed, rather than queueing them for landing.
   if armed or plan then requested=math.floor(v) end
   if armed then last_token=token end
-  if armed and not plan and state~="idle" then failed("armed during manual transfer") end
+  if armed and not plan and state~="idle" then helpers.failed("armed during manual transfer") end
   if plan and (token~=plan.token or (flight_seen and (not armed or mode~=AUTO_MODE))) then
     -- Pilot/failsafe mode change or landing revokes the token, no navigation command.
-    if auto_inflight and state~="idle" then failed("plan interrupted") end
+    if auto_inflight and state~="idle" then helpers.failed("plan interrupted") end
     plan,active_hold,auto_inflight,arrived_since=nil,nil,false,nil
     plan_fault=false
   end
   if plan and not flight_seen and now()-plan.accepted>60000 then plan=nil end
   if not plan and armed then return update,POLL_MS end
-  if plan and flight_seen and active_hold and not plan.seen[active_hold] and not in_hold(active_hold) then
+  if plan and flight_seen and active_hold and not plan.seen[active_hold] and not helpers.in_hold(active_hold) then
     abort_plan("hold departed before completion")
   end
   if fault_latched then
     if plan then abort_plan("camera fault") end
     return update,POLL_MS
   end
-  poll_uart()
+  helpers.poll_uart()
   if not profile_ok and state=="idle" then
     if not armed and now()>=info_deadline then
       info_pending=send("FG1 INFO");info_deadline=now()+2000
@@ -483,7 +486,7 @@ local function update()
     last_token=token
     plan=nil
     if token>0 and token<=16000000 and token==math.floor(token) then
-      plan=read_plan(token)
+      plan=helpers.read_plan(token)
       if plan then
         flight_seen=false;active_hold=nil;capture_number=0;plan_fault=false
         say(string.format("PLAN %d %d %d %d %d",token,plan.signed_count,plan.res,plan.chunk,plan.next_id))
@@ -494,15 +497,15 @@ local function update()
     say("ready; arrival DYN2 230400")
     last_ready=now()
   end
-  if state=="verify" then verify_step() end
+  if state=="verify" then helpers.verify_step() end
   if state~="idle" and now()>deadline then
     if state=="release" and release_retries<2 then
       release_retries=release_retries+1
       send("FG1 DONE "..seq);deadline=now()+TIMEOUT
     elseif state=="release" then
       say("SD SAVED "..seq.."; ESP release unconfirmed",4)
-      failed("release unconfirmed")
-    else failed("UART timeout") end
+      helpers.failed("release unconfirmed")
+    else helpers.failed("UART timeout") end
   end
   if plan_fault or (fault_latched and plan) then abort_plan("camera failure");return update,POLL_MS end
   if not armed and not plan and not fault_latched then
@@ -511,7 +514,7 @@ local function update()
     elseif now()-ping_at<=3000 and state=="idle" and next_id~=requested and next_id>0 and next_id<=999999 then
       requested=next_id
       capture_trigger,capture_item,capture_plan_id,capture_ordinal="operator",nil,nil,nil
-      start_capture(next_id,false)
+      helpers.start_capture(next_id,false)
     end
   end
   if not plan or not armed or mode~=AUTO_MODE then return update,POLL_MS end
@@ -519,7 +522,7 @@ local function update()
   local idx=num(mission:get_current_nav_index())
   if not idx or idx<plan.last_index then abort_plan("mission index regressed"); return update,POLL_MS end
   plan.last_index=idx
-  if not in_hold(idx) then
+  if not helpers.in_hold(idx) then
     active_hold,arrived_since=nil,nil
     return update,POLL_MS
   end
@@ -545,7 +548,7 @@ local function update()
   if capture_number==0 then say(string.format("ARRIVED %d %d",plan.token,idx)) end
   capture_trigger,capture_item,capture_plan_id,capture_ordinal="onboard_arrival",idx,plan.token,capture_number+1
   auto_inflight=true
-  if start_capture(plan.next_id,true) then
+  if helpers.start_capture(plan.next_id,true) then
     plan.next_id=plan.next_id+1
     -- Each next image gets a fresh arrival check and stability interval.
     arrived_since=nil

@@ -1,4 +1,4 @@
-import ctypes as C, pathlib, os, tempfile, unittest, json
+import ctypes as C, pathlib, os, tempfile, unittest, json, shutil, subprocess, re
 ROOT=pathlib.Path(__file__).resolve().parent
 SCRIPT=ROOT.parent/'fg_camera_sd.lua'
 TEST=ROOT/'test_lua_arrival.lua'
@@ -20,6 +20,11 @@ class LuaArrival(unittest.TestCase):
     rc=L.luaL_loadstring(state,code) or L.lua_pcallk(state,0,0,0,0,None)
     self.assertEqual(rc,0,L.lua_tolstring(state,-1,None).decode() if rc else '')
    finally:L.lua_close(state);os.chdir(old)
+ def test_main_local_budget(self):
+  compiler=shutil.which("texluac") or shutil.which("luac5.3")
+  if not compiler:self.skipTest("Lua 5.3 compiler listing unavailable")
+  listing=subprocess.check_output([compiler,"-p","-l","-l",str(SCRIPT)],text=True)
+  self.assertLessEqual(int(re.search(r"(\d+) locals",listing).group(1)),100)
  def test_success(self):self.run_case('success')
  def test_no_release(self):self.run_case('no_release')
  def test_bad_checksum(self):self.run_case('bad_checksum')
