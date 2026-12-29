@@ -1,20 +1,20 @@
 {
-  "version": "1.5.4",
-  "commit": "c67ab4d7d3b7080d3dad1f8dc38930b666ee8ea0",
+  "version": "1.5.5",
+  "commit": "f53d4e65ce2ef3d308507c966eabbcaa7be65381",
   "files": {
     "forestguard.py": {
-      "size": 158205,
-      "sha256": "efe0cc70ec72f14f7014a614176281d80168ba1c74c8c3a2c4a48d2d01257c19"
+      "size": 160214,
+      "sha256": "daa6de483ce93c1ed785bd74a4e3dc7f72cb8cf7c219b67143e7bf1b84af47fe"
     },
     "index.html": {
-      "size": 152774,
-      "sha256": "2fd36dd3e2db8c5b658ae8c480427efc51510b540cc8b0b837e3aa468c43509e"
+      "size": 154368,
+      "sha256": "334cca7cb079e0c5d02add1530bcfb2e83b729424febc6c2983cd9d04cbb6f93"
     },
     "desktop-version.json": {
       "size": 20,
-      "sha256": "25dd2dbad2cdc581763d253beb4abb237f8dcb7461387d379a0e00ea66d23c00"
+      "sha256": "b16aa7ea30e57d0d6acde3ce0e696cab1e00cde3d48ebb2c6b03304f99d07cd4"
     }
   },
-  "flight_validation": "Unchanged from 1.5.3: SITL, physical ground and Windows UI/DPAPI validation pending; distribution is not flight approval",
-  "release_notes": "docs/FORESTGUARD_1.5.4_RELEASE.md"
+  "flight_validation": "Unchanged: SITL, physical ground and Windows UI/DPAPI validation pending; distribution is not flight approval",
+  "release_notes": "docs/FORESTGUARD_1.5.5_RELEASE.md"
 }
