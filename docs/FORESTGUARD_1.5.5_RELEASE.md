@@ -1,0 +1,8 @@
+# ForestGuard 1.5.5 — persistent ESP32 sensor credential
+Date: 2026-12-29. Follow-up to field screenshot of the missing saved credential.
+
+The prior workflow only saved a newly entered token after both listener ports opened successfully. Now Add/Change ESP32 token opens a dedicated password field; Save token permanently commits the credential before any attempt to open the network listener. Start Wi-Fi listener uses the stored value without requesting it again. The saved token itself is never returned to the frontend, shown in logs, or embedded in this release. Changing/forgetting requires stopping the listener; an explicit add/change is required if no existing credential can be recovered. The user must enter the existing ESP32 token once if it was never saved successfully.
+
+Installed Windows desktop: per-user DPAPI-encrypted credential in %LOCALAPPDATA%/ForestGuard/credentials/sensor_wifi_token.dpapi, synchronized with the existing encrypted app-data credential for rollback. Existing app-data credentials are migrated automatically when used; separately configured --data directories remain isolated. If the primary Windows credential remains saved but the app-data copy cannot be written, the primary store remains authoritative. No new firmware, token generation, listener protocol changes or flight changes. Keep the 1.5.4 manifest for rollback.
+
+Validation: 25 previous automated tests plus 3 new mock credential tests (save independent of listener ports and restart, migration/replacement/removal, active-listener guard) passed. Python and JavaScript syntax checked. Actual Windows DPAPI / UI still needs validation on the user's PC; no hardware or SITL flight test performed in this patch.

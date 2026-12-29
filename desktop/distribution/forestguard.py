@@ -1844,7 +1844,7 @@ class State:
         recent_seconds=self.rows('SELECT seconds FROM visual_results ORDER BY stamp DESC LIMIT 30')
         operations=self.rows('SELECT * FROM operation_records ORDER BY started_utc DESC LIMIT 100')
         for op in operations:op['metadata']=json.loads(op['metadata'])
-        return {'environmental':self.environmental_snapshot(),'connections':self.connections(),'sensors':sensors,'zones':self.rows('SELECT * FROM zones'),'weather':latest,'weather_status':self.weather_status.copy(),'events':self.rows('SELECT * FROM app_events ORDER BY stamp DESC LIMIT 100'),'visuals':results,'energy':self.rows('SELECT * FROM energy_readings ORDER BY stamp DESC LIMIT 100'),'operations':operations,'lan_addresses':self.lan_addresses(),'observations':self.rows('SELECT * FROM observation_context ORDER BY rowid DESC LIMIT 100'),'settings':self.settings.copy(),'monitor':self.monitor,'wireless':self.wireless is not None,'wifi_token_saved':self.wifi_token_path().is_file(),'serial':bool(self.serial_worker and self.serial_worker.is_alive()),'phone_url':self.phone_url,'model':self.model_status,'camera':('Last frame stale' if self.camera_status=='Live frame received' and time.monotonic()-self.camera_last_at>10 else self.camera_status),'average_seconds':sum(r['seconds'] for r in recent_seconds)/len(recent_seconds) if recent_seconds else None}
+        return {'environmental':self.environmental_snapshot(),'connections':self.connections(),'sensors':sensors,'zones':self.rows('SELECT * FROM zones'),'weather':latest,'weather_status':self.weather_status.copy(),'events':self.rows('SELECT * FROM app_events ORDER BY stamp DESC LIMIT 100'),'visuals':results,'energy':self.rows('SELECT * FROM energy_readings ORDER BY stamp DESC LIMIT 100'),'operations':operations,'lan_addresses':self.lan_addresses(),'observations':self.rows('SELECT * FROM observation_context ORDER BY rowid DESC LIMIT 100'),'settings':self.settings.copy(),'monitor':self.monitor,'wireless':self.wireless is not None,'wifi_token_saved':self.wifi_token_saved(),'serial':bool(self.serial_worker and self.serial_worker.is_alive()),'phone_url':self.phone_url,'model':self.model_status,'camera':('Last frame stale' if self.camera_status=='Live frame received' and time.monotonic()-self.camera_last_at>10 else self.camera_status),'average_seconds':sum(r['seconds'] for r in recent_seconds)/len(recent_seconds) if recent_seconds else None}
     def visual_records(self,offset=0,limit=10):
         offset=max(0,int(offset));limit=max(1,min(50,int(limit)))
         with self.connect() as db:
@@ -2197,15 +2197,26 @@ class State:
         for srv in self.wireless:
             srv.shutdown();srv.server_close();self.services.remove(srv)
         self.wireless=None
-    def wifi_token_path(self):return self.folder/'sensor_wifi_token.dpapi'
+    def legacy_wifi_token_path(self):return self.folder/'sensor_wifi_token.dpapi'
+    def wifi_token_path(self):
+        # Installed desktop: stable per-user Windows storage, independent of the app folder.
+        # Alternate --data directories (including SITL) remain isolated.
+        local=os.environ.get('LOCALAPPDATA')
+        if os.name=='nt' and local and self.folder.resolve()==DATA.resolve():
+            return Path(local)/'ForestGuard'/'credentials'/'sensor_wifi_token.dpapi'
+        return self.legacy_wifi_token_path()
+    def wifi_token_saved(self):
+        return self.wifi_token_path().is_file() or self.legacy_wifi_token_path().is_file()
     def validate_wifi_token(self,token):
         if not isinstance(token,str) or not 24<=len(token)<=256 or not token.isascii() or not token.isprintable() or token=='YOUR_PRIVATE_TEST_TOKEN':
             raise ValueError('Use the private token already configured in ESP32')
         return token
     def save_wifi_token(self,token):
+        if self.wireless:raise ValueError('Stop the Wi-Fi listener before changing its token')
         token=self.validate_wifi_token(token)
         encrypted=_camera_key_dpapi(token.encode('utf-8'),True)
         path=self.wifi_token_path()
+        path.parent.mkdir(parents=True,exist_ok=True)
         tmp=None
         try:
             with tempfile.NamedTemporaryFile(dir=path.parent,suffix='.partial',delete=False) as f:
@@ -2213,16 +2224,39 @@ class State:
             os.replace(tmp,path)
         finally:
             if tmp is not None:tmp.unlink(missing_ok=True)
+        # Keep the existing app-data location synchronized with the same encrypted
+        # credential for previous desktop versions and backup/restore.
+        legacy=self.legacy_wifi_token_path()
+        if path!=legacy:
+            backup_tmp=None
+            try:
+                legacy.parent.mkdir(parents=True,exist_ok=True)
+                with tempfile.NamedTemporaryFile(dir=legacy.parent,suffix='.partial',delete=False) as f:
+                    backup_tmp=Path(f.name);f.write(encrypted);f.flush();os.fsync(f.fileno())
+                os.replace(backup_tmp,legacy)
+            except OSError:
+                # The authoritative Windows credential has already been saved.
+                # Remove any stale legacy copy rather than silently using an old token.
+                try:legacy.unlink(missing_ok=True)
+                except OSError:pass
+            finally:
+                if backup_tmp is not None:backup_tmp.unlink(missing_ok=True)
+        self.event('wireless_token_saved',detail='Private credential saved using Windows account protection')
     def load_wifi_token(self):
         path=self.wifi_token_path()
-        if not path.is_file():raise ValueError('Enter your existing ESP32 token once')
+        if not path.is_file():path=self.legacy_wifi_token_path()
+        if not path.is_file():raise ValueError('Choose Add ESP32 token and save it once')
         blob=path.read_bytes()
         if not 0<len(blob)<=16384:raise ValueError('Saved ESP32 token is invalid; enter it again')
-        try:return self.validate_wifi_token(_camera_key_dpapi(blob,False).decode('utf-8'))
-        except (ValueError,OSError) as exc:raise ValueError('Saved ESP32 token could not be unlocked; enter it again') from exc
+        try:token=self.validate_wifi_token(_camera_key_dpapi(blob,False).decode('utf-8'))
+        except (ValueError,OSError) as exc:raise ValueError('Saved ESP32 token could not be unlocked; choose Change token') from exc
+        if path!=self.wifi_token_path():
+            # Migrate the 1.5.3/1.5.4 saved credential without asking the user.
+            self.save_wifi_token(token)
+        return token
     def forget_wifi_token(self):
         if self.wireless:raise ValueError('Stop the Wi-Fi listener before forgetting its token')
-        self.wifi_token_path().unlink(missing_ok=True)
+        for path in {self.wifi_token_path(),self.legacy_wifi_token_path()}:path.unlink(missing_ok=True)
         self.event('wireless_token_forgotten',detail='Saved credential removed')
     def start_wifi(self,token=''):
         if self.wireless:
@@ -2230,6 +2264,7 @@ class State:
             return
         supplied=bool(token)
         token=self.validate_wifi_token(token) if supplied else self.load_wifi_token()
+        if supplied and os.name=='nt':self.save_wifi_token(token)
         app=self
         class Receiver(BaseHTTPRequestHandler):
             def log_message(self,*a):pass
@@ -2260,11 +2295,6 @@ class State:
         http=ThreadingHTTPServer(('0.0.0.0',8766),Receiver)
         try:udp=socketserver.ThreadingUDPServer(('0.0.0.0',8767),Discovery)
         except Exception:http.server_close();raise
-        if supplied and os.name=='nt':
-            try:self.save_wifi_token(token)
-            except Exception:
-                http.server_close();udp.server_close()
-                raise ValueError('Windows could not securely save the ESP32 token')
         self.wireless=(http,udp);self.services.extend(self.wireless)
         for srv in self.wireless:threading.Thread(target=srv.serve_forever,daemon=True).start()
         self.event('wireless_listener_started',detail='Awaiting authentic S1 event')
@@ -2399,8 +2429,9 @@ def serve(app,port=0):
                 elif p=='/api/flight/rtl':r=app.flight_rtl()
                 elif p=='/api/aircraft/install':app.install_telemetry()
                 elif p=='/api/wifi/stop':app.stop_wifi()
-                elif p=='/api/wifi':app.start_wifi(d.get('token',''));r={'saved':app.wifi_token_path().is_file()}
-                elif p=='/api/wifi/forget':app.forget_wifi_token()
+                elif p=='/api/wifi':app.start_wifi(d.get('token',''));r={'saved':app.wifi_token_saved()}
+                elif p=='/api/wifi/token':app.save_wifi_token(d.get('token'));r={'saved':True}
+                elif p=='/api/wifi/forget':app.forget_wifi_token();r={'saved':False}
                 elif p=='/api/ui/notice':
                     detail=str(d.get('message',''))[:1000]
                     # Never store credential-looking tokens in the event timeline.
