@@ -31,7 +31,7 @@ from pathlib import Path
 from PIL import Image
 
 
-DIRECTORY = 'APM/scripts'
+DIRECTORY = '/APM/scripts'
 NAME = re.compile(r'FG_([0-9]{6})\.(jpg|json)\Z', re.ASCII | re.I)
 MAX_IMAGE = 1_500_000
 MAX_JSON = 16_384
@@ -50,6 +50,18 @@ class FTPClient:
         self.replies = queue.Queue(maxsize=32)
         self.seq = int(time.monotonic() * 1000) & 65535
         self.session = 0
+        self.wire_sent = 0
+        self.foreign_replies = 0
+        self.last_foreign = ''
+        self.reply_timeout = 2.5
+        self.list_timeout = 4.0
+
+    def note_wire_send(self):
+        self.wire_sent += 1
+
+    def note_foreign_reply(self, message):
+        self.foreign_replies += 1
+        self.last_foreign = f'{message.get_srcSystem()}/{message.get_srcComponent()}'
 
     def receive(self, message):
         try:
@@ -67,9 +79,16 @@ class FTPClient:
         sid = self.session if session is None else session
         packet = struct.pack('<HBBBBBBI', seq, sid, opcode,
                              len(data) if size is None else size, 0, 0, 0, offset) + data
-        for attempt in range(3):
+        sent_before = self.wire_sent
+        foreign_before = self.foreign_replies
+        received = rejected = 0
+        last_rejected = ''
+        attempts = 4 if opcode == 3 else 3
+        for attempt in range(attempts):
+            if not self.permitted():
+                raise FTPError('Aircraft armed or disconnected; photo sync stopped')
             self.send(packet.ljust(251, b'\0'))
-            end = time.monotonic() + 2.5
+            end = time.monotonic() + (self.list_timeout if opcode == 3 else self.reply_timeout)
             while time.monotonic() < end:
                 if not self.permitted():
                     raise FTPError('Aircraft armed or disconnected; photo sync stopped')
@@ -77,10 +96,15 @@ class FTPClient:
                     raw = self.replies.get(timeout=min(.2, max(.001, end-time.monotonic())))
                 except queue.Empty:
                     continue
+                received += 1
                 if len(raw) < 12:
+                    rejected += 1
+                    last_rejected = f'short reply ({len(raw)} bytes)'
                     continue
                 number, response_sid, response_op, count, req_op, _, _, reply_offset = struct.unpack_from('<HBBBBBBI', raw)
                 if number != (seq + 1) & 65535 or req_op != opcode or response_op not in (128, 129):
+                    rejected += 1
+                    last_rejected = f'seq={number}, req={req_op}, op={response_op}'
                     continue
                 if count > 239 or len(raw) < 12 + count:
                     raise FTPError('Malformed FTP reply')
@@ -88,7 +112,14 @@ class FTPClient:
                 if response_op == 129:
                     return response_sid, None, body[0] if body else -1, reply_offset
                 return response_sid, body, 0, reply_offset
-        raise FTPError(f'No FTP reply for operation {opcode} after {attempt+1} attempts')
+        detail = (f'FTP op={opcode} path={self.directory} offset={offset} seq={seq}; '
+                  f'wire sent={self.wire_sent-sent_before}, received={received}, rejected={rejected}, '
+                  f'foreign={self.foreign_replies-foreign_before}')
+        if last_rejected:
+            detail += f'; last rejected {last_rejected}'
+        if self.foreign_replies != foreign_before:
+            detail += f'; foreign source={self.last_foreign}'
+        raise FTPError(f'No FTP reply after {attempt+1} attempts ({detail})')
 
     def listing(self):
         entries = {}
@@ -2133,6 +2164,8 @@ class State:
                     if stamp>=next_hb:
                         c.mav.heartbeat_send(6,8,0,0,4);next_hb=stamp+1
                     msg=c.recv_match(blocking=True,timeout=.1)
+                    if msg and msg.get_type()=='FILE_TRANSFER_PROTOCOL' and (msg.get_srcSystem()!=owner.system or msg.get_srcComponent()!=owner.component):
+                        owner.ftp.note_foreign_reply(msg)
                     if msg and msg.get_srcSystem()==owner.system and msg.get_srcComponent()==owner.component:
                         owner.receive(msg,stamp)
                         field.handle(msg,stamp)
@@ -2140,7 +2173,10 @@ class State:
                     owner.service_photo_command()
                     try:ftp_payload=owner.ftp_out.get_nowait()
                     except queue.Empty:pass
-                    else:c.mav.file_transfer_protocol_send(0,owner.system,owner.component,ftp_payload)
+                    else:
+                        if owner.ftp.permitted():
+                            c.mav.file_transfer_protocol_send(0,owner.system,owner.component,ftp_payload)
+                            owner.ftp.note_wire_send()
                     while True:
                         try:action,payload=self.flight_requests.get_nowait()
                         except queue.Empty:break

@@ -52,6 +52,41 @@ def pair():
 
 
 class PhotoTests(unittest.TestCase):
+    def test_absolute_sd_path_and_retry(self):
+        requests = []
+        def send(raw):
+            client.note_wire_send()
+            requests.append(raw)
+            seq, sid, op, count, _, _, _, offset = struct.unpack_from('<HBBBBBBI', raw)
+            self.assertEqual(raw[12:12+count], b'/APM/scripts')
+            if len(requests) == 1:
+                return
+            body = b'\x06'
+            reply = struct.pack('<HBBBBBBI', (seq+1)&65535, sid, 129, len(body), op, 0, 0, offset)+body
+            client.receive(type('Reply', (), {'payload':reply})())
+        client = FTPClient(send, lambda: True)
+        client.list_timeout = .01
+        self.assertEqual(client.listing(), {})
+        self.assertEqual(len(requests), 2)
+        self.assertEqual(requests[0], requests[1])
+
+    def test_timeout_diagnostics_distinguish_rejected_replies(self):
+        def send(raw):
+            client.note_wire_send()
+            seq, sid, op, count, _, _, _, offset = struct.unpack_from('<HBBBBBBI', raw)
+            reply = struct.pack('<HBBBBBBI', (seq+2)&65535, sid, 128, 0, op, 0, 0, offset)
+            client.receive(type('Reply', (), {'payload':reply})())
+        client = FTPClient(send, lambda: True)
+        client.list_timeout = .01
+        with self.assertRaisesRegex(FTPError, r'wire sent=4, received=4, rejected=4'):
+            client.listing()
+
+    def test_timeout_diagnostics_distinguish_no_replies(self):
+        client = FTPClient(lambda raw: client.note_wire_send(), lambda: True)
+        client.list_timeout = .01
+        with self.assertRaisesRegex(FTPError, r'wire sent=4, received=0, rejected=0'):
+            client.listing()
+
     def test_roundtrip_idempotent_and_no_remote_deletion(self):
         jpg,meta=pair()
         remote=MockMAVFTP({'FG_000007.jpg':jpg,'FG_000007.json':meta,'other':b'ignored'})
