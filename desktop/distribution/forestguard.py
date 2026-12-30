@@ -43,7 +43,7 @@ class FTPError(RuntimeError):
 
 class FTPClient:
     """Stop-and-wait MAVFTP client; transport callbacks are serviced by MAVLink owner."""
-    def __init__(self, send, permitted, directory=DIRECTORY):
+    def __init__(self, send, permitted, directory=DIRECTORY, on_recovery=None):
         self.send = send
         self.directory=directory
         self.permitted = permitted
@@ -55,6 +55,7 @@ class FTPClient:
         self.last_foreign = ''
         self.reply_timeout = 2.5
         self.list_timeout = 4.0
+        self.on_recovery = on_recovery
 
     def note_wire_send(self):
         self.wire_sent += 1
@@ -145,11 +146,38 @@ class FTPClient:
             offset += len(names)
         raise FTPError('Directory listing exceeds page limit')
 
+    def _reset_read_session(self, session, reason):
+        """ArduCopter 4.6.2 closes an open file only for a matching session ID."""
+        _, body, error, _ = self.request(2, session=session)
+        if error or body != b'':
+            raise FTPError(f'FTP session reset failed: {error}; {reason}')
+        self.session = 0
+        if self.on_recovery is not None:
+            self.on_recovery(f'FTP session {session} reset: {reason}')
+
+    def _close_read_session(self):
+        session = self.session
+        try:
+            _, body, error, _ = self.request(1, session=session)
+            if error or body != b'':
+                raise FTPError(f'TerminateSession failed: {error}')
+        except FTPError as exc:
+            # Do not send cleanup packets if armed or no longer connected.
+            if not self.permitted():
+                raise
+            self._reset_read_session(session, str(exc))
+
     def download(self, name, expected_size, max_size, progress=None):
         if not (NAME.fullmatch(name) or name.lower() == 'fg_camera_sd.lua') or not 0 < expected_size <= max_size:
             raise FTPError('Invalid remote photo or size')
         remote = (self.directory + '/' + name).encode('ascii')
         sid, body, error, _ = self.request(4, remote, session=0)
+        if error == 1:
+            # Copter 4.6.2's OpenFileRO returns Fail (1) when a file is still
+            # open. Directory listing replies can keep that session alive.
+            # Reset matching session 0, then issue exactly one fresh open.
+            self._reset_read_session(0, f'OpenFileRO rejected for {name} (1)')
+            sid, body, error, _ = self.request(4, remote, session=0)
         if error or body is None or len(body) != 4:
             raise FTPError(f'Opening {name} failed: {error}')
         length = struct.unpack('<I', body)[0]
@@ -169,7 +197,7 @@ class FTPClient:
             return bytes(output)
         finally:
             try:
-                self.request(1)
+                self._close_read_session()
             finally:
                 self.session = 0
 
@@ -1220,7 +1248,8 @@ class _PhysicalOwner:
         self.ftp = FTPClient(self.queue_ftp, lambda: not self.armed and
                              not self.app.aircraft_stop.is_set() and not self.app.stop.is_set() and
                              self.app.flight_owner is self and time.monotonic()-self.hb_at < 3,
-                             directory='scripts' if getattr(app,'sitl',False) else DIRECTORY)
+                             directory='scripts' if getattr(app,'sitl',False) else DIRECTORY,
+                             on_recovery=lambda message:self.app.event('micoair_ftp_recovery','',message))
         self.ftp_out = queue.Queue(maxsize=8)
         self.photo_commands = queue.Queue(maxsize=2)
         self.photo_replies = queue.Queue(maxsize=64)

@@ -20,6 +20,11 @@ class MockMAVFTP:
         self.active = None
         self.client = FTPClient(self.send, lambda: True)
         self.requests = []
+        self.reset_error = 0
+        self.terminate_error = 0
+        self.force_open_error = 0
+        self.recoveries = []
+        self.client.on_recovery = self.recoveries.append
 
     def send(self, raw):
         seq, sid, opcode, count, _, _, _, offset = struct.unpack_from('<HBBBBBBI', raw)
@@ -31,13 +36,25 @@ class MockMAVFTP:
             else:
                 payload, kind = b'\0'.join(records[offset:offset+2])+b'\0', 128
         elif opcode == 4:
-            self.active = self.files[raw[12:12+count].decode().split('/')[-1]]
-            payload, kind = struct.pack('<I', len(self.active)), 128
+            if self.force_open_error or self.active is not None:
+                payload, kind = bytes([self.force_open_error or 1]), 129
+            else:
+                self.active = self.files[raw[12:12+count].decode().split('/')[-1]]
+                payload, kind = struct.pack('<I', len(self.active)), 128
         elif opcode == 5:
             payload, kind = self.active[offset:offset+count], 128
         elif opcode == 1:
-            self.active = None
-            payload, kind = b'', 128
+            if self.terminate_error:
+                payload, kind = bytes([self.terminate_error]), 129
+            else:
+                self.active = None
+                payload, kind = b'', 128
+        elif opcode == 2:
+            if self.reset_error:
+                payload, kind = bytes([self.reset_error]), 129
+            else:
+                self.active = None
+                payload, kind = b'', 128
         reply = struct.pack('<HBBBBBBI', (seq+1)&65535, sid, kind, len(payload), opcode, 0, 0, offset)+payload
         self.client.receive(type('Reply', (), {'payload':reply})())
 
@@ -52,6 +69,53 @@ def pair():
 
 
 class PhotoTests(unittest.TestCase):
+    def test_open_error_one_stale_file_recovery(self):
+        remote=MockMAVFTP({'FG_000007.json':b'{}'})
+        remote.active=b'stale terminated application read'
+        self.assertEqual(remote.client.download('FG_000007.json',2,100),b'{}')
+        self.assertEqual(remote.requests,[4,2,4,5,1])
+        self.assertEqual(len(remote.recoveries),1)
+        self.assertIsNone(remote.active)
+
+    def test_open_error_one_reset_refused_stops(self):
+        remote=MockMAVFTP({'FG_000007.json':b'{}'})
+        remote.active=b'stale'
+        remote.reset_error=1
+        with self.assertRaisesRegex(FTPError,'session reset failed'):
+            remote.client.download('FG_000007.json',2,100)
+        self.assertEqual(remote.requests,[4,2])
+        self.assertEqual(remote.active,b'stale')
+
+    def test_persistent_open_error_one_retries_once_only(self):
+        remote=MockMAVFTP({'FG_000007.json':b'{}'})
+        remote.force_open_error=1
+        with self.assertRaisesRegex(FTPError,'Opening FG_000007.json failed: 1'):
+            remote.client.download('FG_000007.json',2,100)
+        self.assertEqual(remote.requests,[4,2,4])
+
+    def test_terminate_nak_resets_instead_of_leaking_session(self):
+        remote=MockMAVFTP({'FG_000007.json':b'{}'})
+        remote.terminate_error=1
+        self.assertEqual(remote.client.download('FG_000007.json',2,100),b'{}')
+        self.assertEqual(remote.requests,[4,5,1,2])
+        self.assertIsNone(remote.active)
+        self.assertEqual(len(remote.recoveries),1)
+
+    def test_other_open_error_does_not_reset(self):
+        remote=MockMAVFTP({'FG_000007.json':b'{}'})
+        remote.force_open_error=10
+        with self.assertRaisesRegex(FTPError,'Opening FG_000007.json failed: 10'):
+            remote.client.download('FG_000007.json',2,100)
+        self.assertEqual(remote.requests,[4])
+
+    def test_no_session_reset_if_aircraft_armed_or_link_lost(self):
+        remote=MockMAVFTP({'FG_000007.json':b'{}'})
+        remote.active=b'stale'
+        remote.client.permitted=lambda:False
+        with self.assertRaisesRegex(FTPError,'armed or disconnected'):
+            remote.client.download('FG_000007.json',2,100)
+        self.assertEqual(remote.requests,[])
+
     def test_absolute_sd_path_and_retry(self):
         requests = []
         def send(raw):
