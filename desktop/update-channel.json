@@ -1,10 +1,10 @@
 {
-  "version": "1.5.8",
-  "commit": "33658fb47a7a9969acf34d11e029b0865f5be541",
+  "version": "1.5.9",
+  "commit": "7d40684c37fe7d874f8a298e73d8166655ccdd50",
   "files": {
     "forestguard.py": {
-      "size": 165760,
-      "sha256": "8b9ff2e7c1791d144863fa6f0a862de2cd049c82cd03f1caf667ce2d618c7b3c"
+      "size": 167248,
+      "sha256": "b771ecd47ab70df66ae27a6ef1668417ae1838448909155ff5134b8be7cc889a"
     },
     "index.html": {
       "size": 154557,
@@ -12,9 +12,9 @@
     },
     "desktop-version.json": {
       "size": 20,
-      "sha256": "c83a6d27840d59f4399bd35c2927bd9457b36596daef8e02ab4fc46a809ee378"
+      "sha256": "6787c516c20365d41c48dba81fe6e24ed12125a4a5df34c05bdb24afeb53e1a7"
     }
   },
-  "flight_validation": "37 desktop tests passed; physical camera recovery, SITL and propeller-free ground verification pending; not flight approval",
-  "release_notes": "docs/FORESTGUARD_1.5.8_RELEASE.md"
+  "flight_validation": "43 desktop tests passed; physical recovery, SITL and propeller-free ground verification pending; not flight approval",
+  "release_notes": "docs/FORESTGUARD_1.5.9_RELEASE.md"
 }
