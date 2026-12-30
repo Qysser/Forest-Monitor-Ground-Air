@@ -2,11 +2,19 @@
 
 # Forest Monitor — Ground–Air
 
-> **Academic research prototype — under active development.** The field-trial version focuses on ground sensing and UAV integration.
+> **Academic research prototype — current development paused for the academic report and presentation.** This main branch preserves the early field-trial implementation.
 
 This repository preserves the **Forest_Monitor_Field_Trial** version of the ground station. The project connects an ESP32/PIR ground alert to an ArduPilot quadcopter mission. Its original mission logic remains available as a reference for the early outdoor experiments.
 
-## Latest field evidence — 16 December 2026
+## Current milestone — 30 December 2026
+
+The integrated **ForestGuard Desktop 1.5.11** prototype achieved six successful automatic arrival-triggered camera/SD transactions during the latest outdoor field test (1024 × 768 each). A seventh was incomplete and the onboard trace records a hold-ceiling stop; the operator reported battery exhaustion. Earlier ground tests demonstrated PC retrieval and AI image analysis. The result is partial engineering validation, not a fully validated wildfire detection mission.
+
+[Latest field report and representative images](https://github.com/Qysser/Forest-Monitor-Ground-Air/blob/f995c7c488422178d347262ef912a8204ffa6ec7/evidence/field-trial-2026-12-30/README.md) · [Current desktop integration](https://github.com/Qysser/Forest-Monitor-Ground-Air/tree/integration/forest-guard-desktop) · [Frozen baseline and historical archive](https://github.com/Qysser/Forest-Monitor-Ground-Air/blob/f995c7c488422178d347262ef912a8204ffa6ec7/docs/archive/INDEX.md) · [AI research](https://github.com/Qysser/UAV-Forest-Smoke-Classification).
+
+Future research: visual-marker precision landing, wireless charging, onboard autonomous decision-making, embedded visual inference and environmental/visual fusion. These remain unimplemented/unvalidated research directions, not achievements.
+
+## Earlier field evidence — 16 December 2026
 
 The operator reports **two completed outdoor autonomous inspection and return sorties** at a stadium, provisionally recorded as **field trial 03**. A separate ESP32-CAM PSRAM fallback produced images that were recovered after the trial, with manual photo sync. The [full illustrated field-trial report](https://github.com/Qysser/Forest-Monitor-Ground-Air/blob/evidence/field-trial-03-2026-12-16/evidence/field-trial-03-2026-12-16/README.md) includes the system map, sequence, 10 initial chat previews, 12 numbered camera previews, observations and evidence limitations. The [archived trial summary #5](https://github.com/Qysser/Forest-Monitor-Ground-Air/issues/5) describes the observations and their limits. Supplied previews are not original JPEGs; image capture times/locations and flight-log correlation remain unverified. **The code on `main` is the earlier preserved flight-trial version**, not the integrated desktop/camera release.
 
