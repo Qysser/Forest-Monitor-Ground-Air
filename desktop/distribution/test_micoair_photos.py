@@ -69,6 +69,24 @@ def pair():
 
 
 class PhotoTests(unittest.TestCase):
+    def test_arrival_candidate_exact_fingerprint(self):
+        from forestguard import check_camera_script as inline_check, FTPError as InlineFTPError
+        from micoair_photos import check_camera_script
+        here=Path(__file__).resolve().parent
+        candidates=[here/'firmware'/'fg_camera_sd.lua',
+                    here.parent.parent/'firmware'/'camera-dyn2-flight'/'fg_camera_sd.lua']
+        path=next((p for p in candidates if p.is_file()),None)
+        self.assertIsNotNone(path, "New Lua fixture must exist")
+        script=path.read_bytes()
+        for check, error in ((inline_check,InlineFTPError),(check_camera_script,FTPError)):
+            for data in (script,script.replace(b'\n',b'\r\n')):
+                remote=MockMAVFTP({'fg_camera_sd.lua':data})
+                self.assertEqual(check(remote.client,{'fg_camera_sd.lua':len(data)}),'flight')
+            altered=script+b'\n-- unrecognized edit\n'
+            remote=MockMAVFTP({'fg_camera_sd.lua':altered})
+            with self.assertRaises(error):
+                check(remote.client,{'fg_camera_sd.lua':len(altered)})
+
     def test_open_error_one_stale_file_recovery(self):
         remote=MockMAVFTP({'FG_000007.json':b'{}'})
         remote.active=b'stale terminated application read'

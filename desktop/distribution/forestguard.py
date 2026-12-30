@@ -230,7 +230,7 @@ def check_camera_script(client, entries):
         script = client.download(name, entries[name], 32768)
         normalized = script.replace(b'\r\n', b'\n').strip()
         digest=hashlib.sha256(normalized).hexdigest()
-        if digest == '406fb4a4141f16e7b82fb9ced3e12173e42c3035fbaac03a4ecc9fa89191b54e':return 'flight'
+        if digest in ('406fb4a4141f16e7b82fb9ced3e12173e42c3035fbaac03a4ecc9fa89191b54e', 'ee998ae7cd3b7eac57bbd1601d6da2a8337ccfa3b33ac20ff4d099f949a3359a'):return 'flight'
         if digest == '196313533fad821cade0e80151aa303806eeb6478239030dd365a790a1b5a695':return 'bench'
     raise FTPError('DYN2 Lua version not confirmed. No trigger sent. Archive download is still available.')
 

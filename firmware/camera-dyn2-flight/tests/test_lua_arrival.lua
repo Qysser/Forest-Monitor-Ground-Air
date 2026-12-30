@@ -2,7 +2,7 @@
 -- Each invocation runs in a fresh temporary working directory.
 local script,scenario=arg[1],arg[2]
 local t,armed,mode,idx,dist,height,speed,fix,age=0,false,4,1,100,15,0,3,100
-local hacc=1
+local hacc,vertical=1,0
 local caps,advance,logs,rx=0,{},{},""
 local params={SCR_USER1=0,SCR_USER2=512,SCR_USER3=3,SCR_USER4=2,SCR_USER5=0,SCR_USER6=100}
 local current,chunk,res=0,512,3
@@ -50,7 +50,7 @@ Location=location
 gps={horizontal_accuracy=function() return hacc end,primary_sensor=function() return 0 end,status=function() return fix end,last_fix_time_ms=function() return t-age end,time_week=function() return 2400 end,time_week_ms=function() return 100 end}
 ahrs={get_position=function() return location() end,
 get_relative_position_NED_home=function() return {z=function() return -height end} end,
-get_velocity_NED=function() return {x=function() return speed end,y=function() return 0 end,z=function() return 0 end} end}
+get_velocity_NED=function() return {x=function() return speed end,y=function() return 0 end,z=function() return vertical end} end}
 local function item(i)
  local cmd=(i==1 and 22 or i==16 and 20 or i%2==1 and 19 or 16)
  local point=math.floor((i-2)/2)
@@ -79,11 +79,28 @@ armed=true;mode=3;idx=2;dist=0;ticks(3000);assert(caps==0,"waypoint not hold")
 idx=3;dist=50;ticks(5000);assert(caps==0,"far from target")
 dist=0;fix=2;ticks(2500);assert(caps==0,"invalid GPS")
 fix=3;age=3000;ticks(2500);assert(caps==0,"stale GPS")
-age=100;hacc=10;ticks(2000);assert(caps==0,"poor horizontal accuracy");hacc=1;height=12;ticks(2500);assert(caps==0,"wrong altitude")
-height=15;speed=2;ticks(2500);assert(caps==0,"moving")
+age=100;hacc=10;ticks(2000);assert(caps==0,"poor horizontal accuracy");hacc=1;height=11;ticks(2500);assert(caps==0,"wrong altitude")
+height=15;speed=2.1;ticks(2500);assert(caps==0,"moving")
 speed=0
+vertical=1.1;ticks(2500);assert(caps==0,"vertical moving")
+vertical=0
+if scenario=="relaxed" then
+ dist=4.5;hacc=4.5;height=17.5;speed=1.5;vertical=0.8
+ ticks(5000);assert(caps==2,"relaxed conditions allow 2 captures")
+ assert(seen("ARRIVED 123 3") and seen("PHOTO OK 100"))
+ local file=assert(io.open("APM/scripts/FGD_00000123.txt","rb"))
+ local trace=file:read("*a");file:close()
+ assert(trace:find("TEST1510 PLAN accepted",1,true) and trace:find("HOLD 3",1,true) and trace:find("PHOTO OK 101",1,true))
+ return
+end
+if scenario=="trace_failure" then
+ local original=io.open
+ io.open=function(path,mode) if path:find("FGD_",1,true) then return nil,"mock SD error" end;return original(path,mode) end
+ ticks(5000);assert(caps==2,"trace failure must not block photos")
+ assert(seen("diagnostic SD unavailable"));return
+end
 if scenario=="pilot_override" then
- ticks(500);mode=5;ticks(2500);mode=3;ticks(3000);assert(caps==0 and #advance==0);return
+ ticks(500);mode=5;ticks(2500);mode=3;ticks(3000);assert(caps==0 and #advance==0 and seen("REVOKED"));return
 end
 if scenario=="bad_checksum" then
  ticks(5000);assert(caps==1 and seen("FAILED") and #advance==1 and advance[1]==16)

@@ -7,6 +7,7 @@
 -- DYN2 flight integration: SCR_USER4 signed count (+S1 only, -each point);
 -- SCR_USER5 fresh plan token; SCR_USER6 first reserved photo ID.
 -- No armed manual requests. A verified, freshly authorized mission is required.
+-- Arrival TEST profile 1.5.10: camera-only tolerance changes and bounded SD diagnostics.
 -- UART protocol and ESP firmware unchanged. Not flight validated until SITL/bench.
 local PROFILE = 1
 local BAUD, DEFAULT_CHUNK, POLL_MS, RX_LIMIT, VERIFY_LIMIT = 230400, 192, 20, 128, 256
@@ -71,6 +72,30 @@ end
 -- ArduPilot 4.6.2 limits each chunk to 100 local variables.
 -- Keep private helper functions in one local table rather than 17 top-level locals.
 local helpers = {}
+-- Capture tolerances only; never used to change navigation, flight checks or failsafes.
+helpers.arrival_limits = {age_ms=2000, hacc=5, distance=5, altitude=3, speed=2, vertical=1, stable_ms=600}
+-- A bounded, best-effort diagnostic file survives loss of the GCS link.
+-- No persistent open handle or SD writes on each 20 ms callback.
+function helpers.trace(message, force)
+  if not plan then return end
+  local t = now()
+  if not force and plan.trace_at and t-plan.trace_at<5000 then return end
+  plan.trace_at=t
+  say(message)
+  plan.trace_count=(plan.trace_count or 0)+1
+  if plan.trace_count>120 or plan.trace_disabled then return end
+  local f
+  local ok=pcall(function()
+    f=assert(io.open(string.format("%s/FGD_%08d.txt",STORAGE_DIR,plan.token),"a"))
+    assert(f:write(string.format("%.0f ms %s\n",t,message)))
+    assert(f:close());f=nil
+  end)
+  if f then pcall(function() f:close() end) end
+  if not ok then
+    plan.trace_disabled=true
+    say("diagnostic SD unavailable",4)
+  end
+end
 function helpers.gps_sample()
   local sensor = gps:primary_sensor()
   local fix = num(gps:status(sensor)) or 0
@@ -275,8 +300,12 @@ function helpers.on_line(s)
     if tonumber(cfg_id) ~= seq or tonumber(cfg_size) ~= CHUNK or tonumber(cfg_res) ~= resolution_id then
       helpers.failed("configuration mismatch"); return
     end
-    if auto_inflight and (not plan or not arrival_ok(active_hold)) then
-      helpers.failed("arrival lost before exposure"); return
+    if auto_inflight then
+      local ok,reason=arrival_ok(active_hold)
+      if not ok then
+        helpers.trace("EXPOSURE BLOCK "..tostring(reason),true)
+        helpers.failed("arrival lost before exposure"); return
+      end
     end
     state = "ready"
     started_ms = now()
@@ -318,14 +347,20 @@ function helpers.on_line(s)
   local freed = s:match("^FG1 FREED (%d+)$")
   if state == "release" and freed and tonumber(freed) == seq then
     state = "idle"
-    if auto_inflight then capture_number, auto_inflight = capture_number + 1, false end
+    if auto_inflight then
+      capture_number, auto_inflight = capture_number + 1, false
+      helpers.trace(string.format("PHOTO OK %d",seq),true)
+    end
     say(string.format("SAVED %d %dB JPG+JSON", seq, length))
     say(string.format("TIMING %d ack=%d write=%d verify+release=%d ms", seq, math.floor(ready_ms-started_ms), math.floor(written_ms-ready_ms), math.floor(now()-written_ms)))
     return
   end
   if state == "release" and s == "FG1 ERR " .. seq .. " NOFRAME" then
     state = "idle" -- DONE was processed, acknowledgement was lost.
-    if auto_inflight then capture_number, auto_inflight = capture_number + 1, false end
+    if auto_inflight then
+      capture_number, auto_inflight = capture_number + 1, false
+      helpers.trace(string.format("PHOTO OK %d",seq),true)
+    end
     say(string.format("SAVED %d %dB JPG+JSON", seq, length))
     say(string.format("TIMING %d ack=%d write=%d verify+release=%d ms", seq, math.floor(ready_ms-started_ms), math.floor(written_ms-ready_ms), math.floor(now()-written_ms)))
     return
@@ -419,27 +454,36 @@ function helpers.in_hold(idx)
     and mission:get_current_nav_id()==AUTO_HOLD_COMMAND and helpers.item_matches(idx,plan.holds[idx])
 end
 arrival_ok=function(idx)
-  if not helpers.in_hold(idx) then return false end
+  if not helpers.in_hold(idx) then return false,"HOLD" end
+  local limits=helpers.arrival_limits
   local sensor=gps:primary_sensor()
   local age=now()-(num(gps:last_fix_time_ms(sensor)) or -1e9)
-  if (num(gps:status(sensor)) or 0)<3 or age<0 or age>2000 then return false end
-  local accuracy=gps:horizontal_accuracy(sensor)
-  if not accuracy or not (accuracy>=0 and accuracy<=3) then return false end
+  local fix=num(gps:status(sensor)) or 0
+  if not (fix>=3) then return false,"GPS FIX "..tostring(fix) end
+  if not (age>=0 and age<=limits.age_ms) then return false,"GPS AGE "..tostring(age) end
+  local accuracy=num(gps:horizontal_accuracy(sensor))
+  if not (accuracy and accuracy>=0 and accuracy<=limits.hacc) then return false,"HACC "..tostring(accuracy) end
   local pos=ahrs:get_position()
   local rel=ahrs:get_relative_position_NED_home()
   local vel=ahrs:get_velocity_NED()
-  if not pos or not rel or not vel then return false end
+  if not pos or not rel or not vel then return false,"AHRS unavailable" end
   local hold=plan.holds[idx]
   local distance=pos:get_distance(hold.target)
   local dz=math.abs(-rel:z()-hold.z)
   local speed=math.sqrt(vel:x()^2+vel:y()^2)
+  local vertical=math.abs(vel:z())
   -- Positive checks also reject NaN. No elapsed-time-only arrival.
-  return distance<=2 and dz<=1.5 and speed<=0.8 and math.abs(vel:z())<=0.5
+  if not (distance>=0 and distance<=limits.distance) then return false,string.format("DIST %.1fm",distance) end
+  if not (dz<=limits.altitude) then return false,string.format("ALT %.1fm",dz) end
+  if not (speed<=limits.speed) then return false,string.format("SPEED %.1fm/s",speed) end
+  if not (vertical<=limits.vertical) then return false,string.format("VERT %.1fm/s",vertical) end
+  return true
 end
 abort_plan=function(reason)
   local idx=active_hold
   local can_return=helpers.in_hold(idx)
   if state~="idle" and auto_inflight then helpers.failed(reason) end
+  helpers.trace("STOP "..reason,true)
   say("PLAN STOP "..reason,3)
   -- Only advance to the *existing* RTL item if the current authorized AUTO
   -- hold is still active and its final item remains RTL. Never override mode.
@@ -460,10 +504,13 @@ local function update()
   if plan and (token~=plan.token or (flight_seen and (not armed or mode~=AUTO_MODE))) then
     -- Pilot/failsafe mode change or landing revokes the token, no navigation command.
     if auto_inflight and state~="idle" then helpers.failed("plan interrupted") end
+    helpers.trace("REVOKED mode="..tostring(mode).." armed="..tostring(armed).." token="..tostring(token==plan.token),true)
     plan,active_hold,auto_inflight,arrived_since=nil,nil,false,nil
     plan_fault=false
   end
-  if plan and not flight_seen and now()-plan.accepted>60000 then plan=nil end
+  if plan and not flight_seen and now()-plan.accepted>60000 then
+    helpers.trace("PLAN EXPIRED before AUTO",true);plan=nil
+  end
   if not plan and armed then return update,POLL_MS end
   if plan and flight_seen and active_hold and not plan.seen[active_hold] and not helpers.in_hold(active_hold) then
     abort_plan("hold departed before completion")
@@ -490,6 +537,7 @@ local function update()
       if plan then
         flight_seen=false;active_hold=nil;capture_number=0;plan_fault=false
         say(string.format("PLAN %d %d %d %d %d",token,plan.signed_count,plan.res,plan.chunk,plan.next_id))
+        helpers.trace("TEST1510 PLAN accepted",true)
       else say("PLAN REFUSED",3) end
     end
   end
@@ -518,17 +566,20 @@ local function update()
     end
   end
   if not plan or not armed or mode~=AUTO_MODE then return update,POLL_MS end
+  if not flight_seen then helpers.trace("AUTO active",true) end
   flight_seen=true
   local idx=num(mission:get_current_nav_index())
   if not idx or idx<plan.last_index then abort_plan("mission index regressed"); return update,POLL_MS end
   plan.last_index=idx
   if not helpers.in_hold(idx) then
+    helpers.trace("WAIT HOLD idx="..tostring(idx).." cmd="..tostring(mission:get_current_nav_id()),false)
     active_hold,arrived_since=nil,nil
     return update,POLL_MS
   end
   if plan.holds[idx].p1==0 then return update,POLL_MS end
   if active_hold~=idx then
     active_hold,capture_number,hold_enter_ms,arrived_since=idx,0,now(),nil
+    helpers.trace("HOLD "..tostring(idx),true)
   end
   if plan.seen[idx] then return update,POLL_MS end
   if now()-hold_enter_ms>=85000 then abort_plan("hold ceiling");return update,POLL_MS end
@@ -536,16 +587,22 @@ local function update()
   if capture_number>=plan.count then
     plan.seen[idx]=true
     say(string.format("BATCH %d %d %d",plan.token,idx,capture_number))
+    helpers.trace("BATCH DONE "..tostring(capture_number),true)
     -- The hold's independently programmed ceiling remains if advance fails.
     mission:set_current_cmd(idx+1)
     return update,POLL_MS
   end
   if now()-last_position_check<200 then return update,POLL_MS end
   last_position_check=now()
-  if not arrival_ok(idx) then arrived_since=nil; return update,POLL_MS end
+  local ok,reason=arrival_ok(idx)
+  if not ok then
+    helpers.trace("WAIT "..reason,false)
+    arrived_since=nil; return update,POLL_MS
+  end
   if not arrived_since then arrived_since=now();return update,POLL_MS end
-  if now()-arrived_since<1000 then return update,POLL_MS end
+  if now()-arrived_since<helpers.arrival_limits.stable_ms then return update,POLL_MS end
   if capture_number==0 then say(string.format("ARRIVED %d %d",plan.token,idx)) end
+  helpers.trace("CAPTURE "..tostring(plan.next_id),true)
   capture_trigger,capture_item,capture_plan_id,capture_ordinal="onboard_arrival",idx,plan.token,capture_number+1
   auto_inflight=true
   if helpers.start_capture(plan.next_id,true) then

@@ -26,6 +26,8 @@ class LuaArrival(unittest.TestCase):
   listing=subprocess.check_output([compiler,"-p","-l","-l",str(SCRIPT)],text=True)
   self.assertLessEqual(int(re.search(r"(\d+) locals",listing).group(1)),100)
  def test_success(self):self.run_case('success')
+ def test_relaxed(self):self.run_case('relaxed')
+ def test_trace_failure(self):self.run_case('trace_failure')
  def test_no_release(self):self.run_case('no_release')
  def test_bad_checksum(self):self.run_case('bad_checksum')
  def test_pilot_override(self):self.run_case('pilot_override')
