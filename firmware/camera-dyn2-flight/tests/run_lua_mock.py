@@ -28,6 +28,8 @@ class LuaArrival(unittest.TestCase):
  def test_success(self):self.run_case('success')
  def test_relaxed(self):self.run_case('relaxed')
  def test_trace_failure(self):self.run_case('trace_failure')
+ def test_uart_error_trace(self):self.run_case('uart_error')
+ def test_release_ack_lost(self):self.run_case('release_ack_lost')
  def test_no_release(self):self.run_case('no_release')
  def test_bad_checksum(self):self.run_case('bad_checksum')
  def test_pilot_override(self):self.run_case('pilot_override')

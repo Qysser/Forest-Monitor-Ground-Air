@@ -7,7 +7,7 @@
 -- DYN2 flight integration: SCR_USER4 signed count (+S1 only, -each point);
 -- SCR_USER5 fresh plan token; SCR_USER6 first reserved photo ID.
 -- No armed manual requests. A verified, freshly authorized mission is required.
--- Arrival TEST profile 1.5.10: camera-only tolerance changes and bounded SD diagnostics.
+-- Arrival TEST profile 1.5.11: integral UART IDs, camera-only tolerance, bounded SD diagnostics.
 -- UART protocol and ESP firmware unchanged. Not flight validated until SITL/bench.
 local PROFILE = 1
 local BAUD, DEFAULT_CHUNK, POLL_MS, RX_LIMIT, VERIFY_LIMIT = 230400, 192, 20, 128, 256
@@ -139,9 +139,13 @@ function helpers.close_file()
   if readback then pcall(function() readback:close() end); readback = nil end
 end
 function helpers.failed(reason)
+  local phase=state
   helpers.close_file()
   state = "idle"
-  if auto_inflight then plan_fault = true end
+  if auto_inflight then
+    plan_fault = true
+    helpers.trace(string.format("FAIL %d %s %s",seq,phase,tostring(reason)),true)
+  end
   auto_inflight, fault_latched = false, true
   line, bytes, remaining = "", "", 0
   say("FAILED " .. tostring(seq) .. " " .. reason .. "; reset camera devices", 3)
@@ -149,6 +153,11 @@ function helpers.failed(reason)
 end
 function helpers.start_capture(new_seq, automatic)
   if fault_latched or state ~= "idle" then return false end
+  -- SCR_USER parameters are floats; the DYN2 serial grammar requires integers.
+  if not (new_seq and new_seq>=1 and new_seq<=999999 and new_seq==math.floor(new_seq)) then
+    say("invalid photo ID",3);return false
+  end
+  new_seq=math.floor(new_seq)
   local size = automatic and plan.chunk or num(param:get("SCR_USER2"))
   if size == 0 then size = DEFAULT_CHUNK end
   local res = automatic and plan.res or num(param:get("SCR_USER3"))
@@ -236,7 +245,7 @@ function helpers.save_metadata()
   end
   -- Release the ESP frame ONLY after the complete JPG and JSON were saved.
   state, release_retries = "release", 0
-  send("FG1 DONE " .. seq)
+  send(string.format("FG1 DONE %d",seq))
   deadline = now() + TIMEOUT
 end
 function helpers.verify_step()
@@ -310,7 +319,7 @@ function helpers.on_line(s)
     state = "ready"
     started_ms = now()
     config_ack_ms = math.floor(started_ms - config_started_ms)
-    if not send("FG1 CAP " .. seq) then helpers.failed("UART CAP TX"); return end
+    if not send(string.format("FG1 CAP %d",seq)) then helpers.failed("UART CAP TX"); return end
     deadline = now() + TIMEOUT
     say(string.format("request %d chunk=%d res=%d", seq, CHUNK, resolution_id))
     return
@@ -355,7 +364,7 @@ function helpers.on_line(s)
     say(string.format("TIMING %d ack=%d write=%d verify+release=%d ms", seq, math.floor(ready_ms-started_ms), math.floor(written_ms-ready_ms), math.floor(now()-written_ms)))
     return
   end
-  if state == "release" and s == "FG1 ERR " .. seq .. " NOFRAME" then
+  if state == "release" and s == string.format("FG1 ERR %d NOFRAME",seq) then
     state = "idle" -- DONE was processed, acknowledgement was lost.
     if auto_inflight then
       capture_number, auto_inflight = capture_number + 1, false
@@ -445,7 +454,7 @@ function helpers.read_plan(token)
     local target=Location(); target:lat(item:x()); target:lng(item:y())
     holds[idx]={cmd=19,x=item:x(),y=item:y(),z=item:z(),frame=item:frame(),p1=dwell,target=target}
   end
-  return {token=token,count=math.abs(n), signed_count=n, res=res,chunk=chunk,next_id=base,
+  return {token=token,count=math.abs(n), signed_count=n, res=res,chunk=chunk,next_id=math.floor(base),
           holds=holds,accepted=now(),seen={},last_index=1}
 end
 function helpers.in_hold(idx)
@@ -537,7 +546,7 @@ local function update()
       if plan then
         flight_seen=false;active_hold=nil;capture_number=0;plan_fault=false
         say(string.format("PLAN %d %d %d %d %d",token,plan.signed_count,plan.res,plan.chunk,plan.next_id))
-        helpers.trace("TEST1510 PLAN accepted",true)
+        helpers.trace("TEST1511 PLAN accepted",true)
       else say("PLAN REFUSED",3) end
     end
   end
@@ -549,7 +558,7 @@ local function update()
   if state~="idle" and now()>deadline then
     if state=="release" and release_retries<2 then
       release_retries=release_retries+1
-      send("FG1 DONE "..seq);deadline=now()+TIMEOUT
+      send(string.format("FG1 DONE %d",seq));deadline=now()+TIMEOUT
     elseif state=="release" then
       say("SD SAVED "..seq.."; ESP release unconfirmed",4)
       helpers.failed("release unconfirmed")
@@ -602,7 +611,7 @@ local function update()
   if not arrived_since then arrived_since=now();return update,POLL_MS end
   if now()-arrived_since<helpers.arrival_limits.stable_ms then return update,POLL_MS end
   if capture_number==0 then say(string.format("ARRIVED %d %d",plan.token,idx)) end
-  helpers.trace("CAPTURE "..tostring(plan.next_id),true)
+  helpers.trace(string.format("CAPTURE %d",plan.next_id),true)
   capture_trigger,capture_item,capture_plan_id,capture_ordinal="onboard_arrival",idx,plan.token,capture_number+1
   auto_inflight=true
   if helpers.start_capture(plan.next_id,true) then

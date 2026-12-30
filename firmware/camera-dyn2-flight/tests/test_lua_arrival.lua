@@ -4,7 +4,9 @@ local script,scenario=arg[1],arg[2]
 local t,armed,mode,idx,dist,height,speed,fix,age=0,false,4,1,100,15,0,3,100
 local hacc,vertical=1,0
 local caps,advance,logs,rx=0,{},{},""
-local params={SCR_USER1=0,SCR_USER2=512,SCR_USER3=3,SCR_USER4=2,SCR_USER5=0,SCR_USER6=100}
+local done_count=0
+-- Real ArduPilot PARAM_VALUE and param:get return floating-point values.
+local params={SCR_USER1=0.0,SCR_USER2=512.0,SCR_USER3=3.0,SCR_USER4=2.0,SCR_USER5=0.0,SCR_USER6=100.0}
 local current,chunk,res=0,512,3
 local jpeg=string.char(255,216,1,2,255,217)
 local a,b=1,0
@@ -23,14 +25,24 @@ function port:writestring(s)
   local id,c,r=s:match("CFG (%d+) (%d+) (%d+)");current,chunk,res=tonumber(id),tonumber(c),tonumber(r)
   enqueue(string.format("FG1 CFGOK %d %d %d\n",current,chunk,res))
  elseif s:match("^FG1 CAP") then
+  -- DYN2 uses sscanf("FG1 CAP %lu %c") == 1: a trailing decimal is rejected.
+  local id=s:match("^FG1 CAP (%d+)\n$")
+  if not id then enqueue("FG1 ERR 0 COMMAND\n");return #s end
+  assert(tonumber(id)==current,"CAP sequence mismatch")
   caps=caps+1
+  if scenario=="uart_error" then enqueue("FG1 ERR 0 COMMAND\n");return #s end
   enqueue(string.format("FG1 READY %d %d 1024 768 100 %s %d %d\n",current,#jpeg,hash,chunk,res))
  elseif s:match("^FG1 GET") then
   local sum=0;for i=1,#jpeg do sum=sum+jpeg:byte(i) end
   if scenario=="bad_checksum" then sum=sum+1 end
   enqueue(string.format("FG1 DATA %d 0 %d %d\n",current,#jpeg,sum)..jpeg)
  elseif s:match("^FG1 DONE") then
-  if scenario~="no_release" then enqueue(string.format("FG1 FREED %d\n",current)) end
+  local id=s:match("^FG1 DONE (%d+)\n$")
+  assert(id and tonumber(id)==current,"DONE must use an integer sequence")
+  done_count=done_count+1
+  if scenario=="release_ack_lost" then
+    if done_count%2==0 then enqueue(string.format("FG1 ERR %d NOFRAME\n",current)) end
+  elseif scenario~="no_release" then enqueue(string.format("FG1 FREED %d\n",current)) end
  end
  return #s
 end
@@ -69,11 +81,11 @@ ticks(6000)
 assert(seen("ready; arrival DYN2"))
 if scenario=="boot_token" then
  -- A token first observed while armed must never authorize after landing.
- armed=true;mode=3;idx=3;dist=0;params.SCR_USER5=123
+ armed=true;mode=3;idx=3;dist=0;params.SCR_USER5=123.0
  ticks(4000);armed=false;mode=4;ticks(2000)
  assert(caps==0 and not seen("PLAN 123"));return
 end
-params.SCR_USER5=123;ticks(100)
+params.SCR_USER5=123.0;ticks(100)
 assert(seen("PLAN 123 2 3 512 100"))
 armed=true;mode=3;idx=2;dist=0;ticks(3000);assert(caps==0,"waypoint not hold")
 idx=3;dist=50;ticks(5000);assert(caps==0,"far from target")
@@ -84,13 +96,24 @@ height=15;speed=2.1;ticks(2500);assert(caps==0,"moving")
 speed=0
 vertical=1.1;ticks(2500);assert(caps==0,"vertical moving")
 vertical=0
+if scenario=="uart_error" then
+ ticks(5000);assert(caps==1 and seen("PLAN STOP") and seen("FAIL 100 ready ERR 0 COMMAND"))
+ local f=assert(io.open("APM/scripts/FGD_00000123.txt","rb"));local trace=f:read("*a");f:close()
+ assert(trace:find("FAIL 100 ready ERR 0 COMMAND",1,true),"specific UART error must persist")
+ return
+end
+if scenario=="release_ack_lost" then
+ ticks(20000);assert(caps==2 and seen("SAVED 100") and seen("SAVED 101") and seen("BATCH 123 3 2"))
+ assert(#advance==1 and advance[1]==4)
+ return
+end
 if scenario=="relaxed" then
  dist=4.5;hacc=4.5;height=17.5;speed=1.5;vertical=0.8
  ticks(5000);assert(caps==2,"relaxed conditions allow 2 captures")
  assert(seen("ARRIVED 123 3") and seen("PHOTO OK 100"))
  local file=assert(io.open("APM/scripts/FGD_00000123.txt","rb"))
  local trace=file:read("*a");file:close()
- assert(trace:find("TEST1510 PLAN accepted",1,true) and trace:find("HOLD 3",1,true) and trace:find("PHOTO OK 101",1,true))
+ assert(trace:find("TEST1511 PLAN accepted",1,true) and trace:find("HOLD 3",1,true) and trace:find("PHOTO OK 101",1,true))
  return
 end
 if scenario=="trace_failure" then
@@ -115,6 +138,9 @@ if scenario=="hold_departure" then
 end
 ticks(5000)
 assert(caps==2,"exactly two captures")
+local f=assert(io.open("APM/scripts/FGD_00000123.txt","rb"));local trace=f:read("*a");f:close()
+assert(trace:find("CAPTURE 100\n",1,true) and trace:find("CAPTURE 101\n",1,true),"IDs must be canonical")
+assert(not trace:find("CAPTURE 100.0",1,true))
 assert(seen("ARRIVED 123 3") and seen("SAVED 100") and seen("SAVED 101") and seen("BATCH 123 3 2"))
 assert(#advance==1 and advance[1]==4)
 idx=3;ticks(5000);assert(caps==2,"duplicate")
