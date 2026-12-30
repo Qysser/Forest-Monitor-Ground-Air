@@ -1,10 +1,10 @@
 {
-  "version": "1.5.10",
-  "commit": "301c8272b64bbc2a21ac8b7f9c0b9f47cc9f3b09",
+  "version": "1.5.11",
+  "commit": "f7a81e2321e7b6fb8ae52a48f25a63c25553ae04",
   "files": {
     "forestguard.py": {
-      "size": 167318,
-      "sha256": "d1225ff008680b9cff5722d93c712a3840f6ab2c7efaa8032c38097cc4223c1c"
+      "size": 167386,
+      "sha256": "611e089a36ba6c1830bcf753f8dc7aec36e810b3a2bc877c2bc725a21543b4fe"
     },
     "index.html": {
       "size": 154557,
@@ -12,9 +12,9 @@
     },
     "desktop-version.json": {
       "size": 21,
-      "sha256": "7d6fdf450a5dcbbfe67f5936dd337459bc4e78c09bbcfc0be4784f77cf917dd5"
+      "sha256": "68bbd55e4664022ad0780250fbcf96cc2ad060306ec19aa0a848e806dd0860ef"
     }
   },
-  "flight_validation": "44 desktop tests and 9 Lua VM/compiler tests passed; diagnostic camera test candidate, SITL and propeller-free hardware validation pending; not flight approval",
-  "release_notes": "docs/FORESTGUARD_1.5.10_RELEASE.md"
+  "flight_validation": "44 desktop tests and 11 Lua VM/compiler tests passed; reproduced integer ID camera regression; SITL and propeller-free hardware validation pending; not flight approval",
+  "release_notes": "docs/FORESTGUARD_1.5.11_RELEASE.md"
 }
