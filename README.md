@@ -2,7 +2,15 @@
 
 # Forest Monitor — Ground–Air
 
-> **Academic research prototype — development branch.** This branch focuses on sensor registration, camera integration and visual analysis.
+> **Academic research prototype — engineering baseline frozen for academic documentation.**
+
+## Current milestone — 30 December 2026
+
+**ForestGuard Desktop 1.5.11: partial outdoor camera/SD field validation; academic documentation freeze.** The onboard trace records six successful automatic arrival-triggered photographs at 1024 × 768, followed by an incomplete seventh and a bounded hold stop. The operator reported battery exhaustion; no corresponding DataFlash BIN was supplied. Earlier ground tests demonstrated photo retrieval and desktop AI analysis; the outdoor test does not establish wildfire classification accuracy.
+
+[Field evidence and images](evidence/field-trial-2026-12-30/README.md) · [Pinned baseline and archive](docs/archive/INDEX.md) · [Release 1.5.11](docs/FORESTGUARD_1.5.11_RELEASE.md) · [Visual AI study](https://github.com/Qysser/UAV-Forest-Smoke-Classification).
+
+**Current deployment:** see `desktop/distribution/`, `firmware/camera-dyn2-flight/` and the unchanged `desktop/update-channel.json`. The branch's earlier implementation and setup notes below are historical context, not instructions for the current aircraft release.
 
 ## Project objective
 

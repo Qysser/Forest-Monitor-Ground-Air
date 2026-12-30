@@ -1,6 +1,8 @@
 # Forest Guard Desktop — integration development roadmap
 
-**Baseline:** Desktop V1 is an exploratory integrated application. V1.0.1 is a targeted map and desktop-launcher maintenance candidate. Physical-device validation and future integrated releases are tracked independently from the visual classifier research.
+**30 December 2026 status:** Academic freeze at 1.5.11; [field evidence](../evidence/field-trial-2026-12-30/README.md). Six successful onboard automatic photos, seventh incomplete at hold ceiling; remaining roadmap items are not closed by this trial. Future exploratory work: precision landing with visual marker, wireless charging, onboard decision-making, embedded AI and sensor/image fusion. No flight release or operational readiness implied.
+
+**Historical baseline:** Desktop V1 is an exploratory integrated application. V1.0.1 is a targeted map and desktop-launcher maintenance candidate. Physical-device validation and future integrated releases are tracked independently from the visual classifier research.
 
 ## Architecture and provenance
 

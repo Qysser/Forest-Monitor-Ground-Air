@@ -1,6 +1,6 @@
 # Desktop distribution and update channel
 
-The integration branch is the development source. The Windows launcher checks [update-channel.json](update-channel.json) at startup, comparing semantic versions. Its current baseline is 1.0.1.
+The integration branch is the development source. The Windows launcher checks [update-channel.json](update-channel.json) at startup, comparing semantic versions. The current deployed baseline is 1.5.11 (immutable payload f7a81e2321e7b6fb8ae52a48f25a63c25553ae04). The 30 December research freeze is documentation-only; the manifest is unchanged. See [field evidence](../evidence/field-trial-2026-12-30/README.md) and [rollback archive](../docs/archive/INDEX.md).
 
 To publish a subsequent version:
 1. Test the intended desktop source files and version metadata.
@@ -12,4 +12,4 @@ The updater does not replace SQLite data, sensor coordinates, local settings, ca
 
 GitHub Releases can later provide packaged installers; the manifest-based maintenance channel does not require the user to download a new archive for each source update.
 
-**Validation:** local synthetic manifest tests, checksum rejection, forbidden-path rejection and preservation of records passed. The baseline does not distribute a newer update yet. End-to-end Windows update delivery and external map loading remain to be tested.
+**Historical launcher validation (1.0.1):** local synthetic manifest tests, checksum rejection, forbidden-path rejection and preservation of records passed. The baseline does not distribute a newer update yet. End-to-end Windows update delivery and external map loading remain to be tested.

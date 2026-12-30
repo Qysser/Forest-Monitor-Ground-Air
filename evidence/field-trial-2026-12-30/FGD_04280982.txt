@@ -1,0 +1,9 @@
+157091 ms TEST1510 PLAN accepted
+158652 ms AUTO active
+163656 ms WAIT HOLD idx=1 cmd=22
+168671 ms WAIT HOLD idx=2 cmd=16
+173673 ms WAIT HOLD idx=2 cmd=16
+178682 ms WAIT HOLD idx=2 cmd=16
+181995 ms HOLD 3
+182621 ms CAPTURE 100058.0
+182726 ms STOP camera failure

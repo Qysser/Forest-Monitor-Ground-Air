@@ -14,3 +14,7 @@ Fix:
 - No changes to ESP32 firmware, camera tolerance, UART setting, autonomous navigation, failsafes, arming, hold ceiling or return; no changes to historical images/settings/database.
 
 Tests: 44 desktop tests and 11 Lua VM/compiler tests (float ID regression, strict parser, valid/malformed command/error trace, lost release acknowledgement, previous protections); compiled C parser check above. ArduPilot SITL and hardware are not yet validated. Bench with props removed and disarmed; test SITL before real flight. Resolve telemetry/compass/battery warnings and DataFlash logging before further physical flight. Retain backup of previous Lua; launcher preserves old app files.
+
+## Field evidence update — 30 December 2026
+
+The operator supplied the exact installed 1.5.11 Lua and an onboard trace documenting six successful arrival-triggered captures and an incomplete seventh. The original release validation statement above records the pre-flight-test state. [Field report, diagnostics and limitations](../evidence/field-trial-2026-12-30/README.md). Freeze this version for the academic report, not operational approval; further flight checks and independent AI field evaluation remain pending.
