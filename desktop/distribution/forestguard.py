@@ -1267,20 +1267,68 @@ class _PhysicalOwner:
                 return reply
         raise ValueError(f'{name} readback unconfirmed. Stop and inspect the camera.')
 
-    def capture_once(self, folder, status, resolution=3, chunk=512):
+    def wait_camera_ready(self, after=None, timeout=16):
+        """Fresh readiness from the verified arrival bridge; no parameter writes."""
+        deadline = time.monotonic()+timeout
+        while self.bench_live() and time.monotonic()<deadline:
+            ready = self.camera_ready_at
+            if ready and time.monotonic()-ready<=7 and (after is None or ready>after):
+                return ready
+            self.app.stop.wait(.1)
+        raise ValueError('Camera not ready; check ESP32 power and DYN2 UART. No new capture requested.')
+
+    def recover_camera(self, folder, status, on_saved, on_issue):
+        """Resolve the previous request only after two new idle/ready reports."""
+        marker = self.app.camera_uncertain
+        prior_text = marker.read_text(encoding='ascii').strip()
+        if not re.fullmatch(r'[1-9][0-9]{0,5}', prior_text) or int(prior_text)>999999:
+            raise ValueError('Invalid previous camera request record; inspect recovery record')
+        prior = int(prior_text)
+        before = self.camera_param('SCR_USER1')
+        if not math.isfinite(before) or before!=int(before) or not 0<=before<=999999:
+            raise ValueError('Invalid SCR_USER1 readback; previous request retained')
+        status(f'Recovering photo {prior}: waiting for two fresh camera-ready reports')
+        ready = self.wait_camera_ready(after=time.monotonic())
+        self.wait_camera_ready(after=ready)
+        if self.camera_param('SCR_USER1')!=before:
+            raise ValueError('Camera request changed during recovery; no new capture requested')
+        status(f'Recovering photo {prior}: checking SD archive')
+        issues=[]
+        def record_issue(message):
+            issues.append(message)
+            if on_issue: on_issue(message)
+        # Read-only: preserve all original/partial files and import valid pairs.
+        sync_pairs(self.ftp, folder, on_saved=on_saved, on_status=status,
+                   on_issue=record_issue, only=prior)
+        # A long archive read must not leave us relying on a stale ready report.
+        self.wait_camera_ready(after=time.monotonic())
+        if self.camera_param('SCR_USER1')!=before or not self.bench_live():
+            raise ValueError('Camera state changed during recovery; no new capture requested')
+        outcome='; '.join(issues) if issues else 'verified JPG+JSON (saved or already archived)'
+        self.app.retire_camera_request(prior,outcome)
+        status(f'Photo {prior}: recovered; old ID retired, preparing a fresh request')
+
+    def capture_once(self, folder, status, resolution=3, chunk=512, on_saved=None, on_issue=None):
         if not self.bench_live():
             raise ValueError('Ground test needs live disarmed telemetry')
-        if self.app.camera_uncertain.exists():
-            raise ValueError('Prior request unresolved: inspect archive and reset both devices before clearing recovery lock.')
         status('Checking DYN2 camera script and free photo ID')
         entries=self.ftp.listing()
-        check_camera_script(self.ftp,entries)
+        bridge=check_camera_script(self.ftp,entries)
+        if self.app.camera_uncertain.exists():
+            if bridge!='flight':
+                raise ValueError('Recovery requires the verified DYN2 arrival Lua bridge; no new capture requested')
+            self.recover_camera(folder,status,on_saved,on_issue)
+            entries=self.ftp.listing()
+        if bridge=='flight':
+            status('Waiting for DYN2 camera readiness')
+            self.wait_camera_ready()
         for name,value in (('SCR_USER2',chunk),('SCR_USER3',resolution)):
             self.camera_param(name,value)
             self.camera_param(name) == value or self._config_mismatch(name)
         with self.app.lock:
             self.app.camera_applied={'resolution':resolution,'chunk':chunk,'verified':False}
         previous=self.camera_param('SCR_USER1')
+        if bridge=='flight': self.wait_camera_ready()
         sequence=self.app.reserve_camera_ids(entries,folder,previous,1)
         # Persist before trigger so a disconnect or laptop restart cannot queue
         # another capture before the operator reconciles the previous request.
@@ -1369,6 +1417,9 @@ class _PhysicalOwner:
                 self.photo_reply('text', str(message.text))
             if str(message.text)=='FGCAM: ready; arrival DYN2 230400':
                 self.camera_ready_at = stamp
+            elif str(message.text).startswith('FGCAM:'):
+                # Any intervening camera status invalidates the previous idle report.
+                self.camera_ready_at = 0.0
         elif kind == 'FILE_TRANSFER_PROTOCOL':
             self.ftp.receive(message)
 
@@ -1768,8 +1819,6 @@ class State:
     def sync_micoair_photos(self,retries=1,*,capture=False,options=None):
         resolution,chunk,count=camera_request_options(options or {})
         with self.lock:
-            if capture and self.camera_uncertain.exists():
-                raise ValueError('Prior capture unresolved; recovery required before another request')
             if self.flight_syncing:
                 if capture:
                     raise ValueError('Camera busy. No new capture requested.')
@@ -1821,7 +1870,7 @@ class State:
                         files=[]
                         for i in range(count if capture else 1):
                             if capture:progress(f'Capture {i+1}/{count}')
-                            only=owner.capture_once(folder,progress,resolution,chunk) if capture else None
+                            only=owner.capture_once(folder,progress,resolution,chunk,on_saved=register,on_issue=issue) if capture else None
                             batch=sync_pairs(owner.ftp,folder,on_saved=register,on_status=progress,on_issue=issue,only=only)
                             if capture:
                                 if not batch:raise ValueError(f'Photo {only}: no new verified pair. Check archive.')
@@ -1967,6 +2016,20 @@ class State:
             except Exception as exc:result='failed: '+str(exc)
             with self.lock:self.telemetry_install=result
         threading.Thread(target=work,daemon=True).start()
+    def retire_camera_request(self,sequence,outcome):
+        """Preserve the retired ID before releasing its recovery marker."""
+        with self.lock:
+            if self.camera_uncertain.read_text(encoding='ascii').strip()!=str(sequence):
+                raise ValueError('Previous camera request record changed')
+            high=int(self.camera_id_file.read_text()) if self.camera_id_file.exists() else 0
+            if not 0<=high<=999999:
+                raise ValueError('Invalid camera ID high-water mark')
+            temp=self.camera_id_file.with_suffix('.tmp')
+            temp.write_text(str(max(sequence,high)),encoding='ascii')
+            os.replace(temp,self.camera_id_file)
+            self.event('camera_request_recovered','',f'ID {sequence} retired; {outcome}')
+            self.camera_uncertain.unlink()
+
     def reserve_camera_ids(self,entries,folder,current,count):
         with self.lock:
             high=int(self.camera_id_file.read_text()) if self.camera_id_file.exists() else 0

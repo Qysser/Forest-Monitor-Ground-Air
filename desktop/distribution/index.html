@@ -252,7 +252,7 @@ aircraftDialog=function(){
  <p class="recordnote">Download reads existing JPG + JSON pairs. Originals stay on the SD card.</p>
  <p id="fgSdStatus" role="status"></p><div id="fgSdIssues" class="recordnote" style="white-space:pre-line;max-height:9em;overflow:auto"></div>`);
  const run=async capture=>{
-  if(capture&&!window.confirm('Ground test only. Props removed, vehicle disarmed, Forest Guard manual Lua installed and SCR_USER1 reserved for this camera? This applies SCR_USER2/3 and requests only one image at a time; each JPG+JSON is verified before another request.'))return;
+  if(capture&&!window.confirm('Ground test only. Props removed, vehicle disarmed, Forest Guard manual Lua installed and SCR_USER1 reserved for this camera? This checks any unresolved prior capture, then applies SCR_USER2/3 and requests one fresh image at a time; each JPG+JSON is verified before another request.'))return;
   for(const id of ['fgCapture','fgSdSync'])if($(id))$(id).disabled=true;
   try{
    const r=await api('camera/micoair/'+(capture?'capture':'sync'),capture?{confirm:true,resolution:Number($('fgResolution').value),chunk:Number($('fgChunk').value),count:Number($('fgCount').value)}:{});
@@ -277,8 +277,8 @@ function paintPhotoStatus(){
  status.textContent=a?.micoair_sync_status==='idle'?'Ready for a request with live, disarmed telemetry.':(a?.micoair_sync_status||'Waiting for telemetry');
  $('fgSdIssues').textContent=(a?.micoair_issues||[]).join('\n');
  for(const id of ['fgCapture','fgSdSync','fgResolution','fgChunk','fgCount'])if($(id))$(id).disabled=!!a?.photo_syncing;
- if($('fgCapture'))$('fgCapture').disabled=!!a?.photo_syncing||!!a?.camera_recovery_required||a?.status!=='Live telemetry'||a?.last?.armed!==false||a?.dispatch_enabled||a?.mission_stage!=='IDLE';
- if($('fgApplied')){const p=a?.camera_applied;const dims=['1600 × 1200','1280 × 1024','1280 × 720','1024 × 768','800 × 600','640 × 480','320 × 240'];$('fgApplied').textContent=a?.camera_recovery_required?'Previous capture unresolved; inspect archive and reset before recovery.':p?`Applied FC settings: ${dims[p.resolution]} · ${p.chunk} B · ${p.verified?'verified from image '+p.image:'awaiting image verification'}`:'No settings verified yet.'}
+ if($('fgCapture')){$('fgCapture').textContent=a?.camera_recovery_required?'Recover and capture':'Capture and verify';$('fgCapture').disabled=!!a?.photo_syncing||a?.status!=='Live telemetry'||a?.last?.armed!==false||a?.dispatch_enabled||a?.mission_stage!=='IDLE';}
+ if($('fgApplied')){const p=a?.camera_applied;const dims=['1600 × 1200','1280 × 1024','1280 × 720','1024 × 768','800 × 600','640 × 480','320 × 240'];$('fgApplied').textContent=a?.camera_recovery_required?'Previous capture unresolved. Recover and capture checks fresh camera readiness and the SD archive, retires the old ID and then requests a new photo.':p?`Applied FC settings: ${dims[p.resolution]} · ${p.chunk} B · ${p.verified?'verified from image '+p.image:'awaiting image verification'}`:'No settings verified yet.'}
  const gallery=$('fgSdGallery');
  const revision=(a?.micoair_revision||0)+'/'+!!a?.photo_syncing;
  if(gallery&&!gallery.busy&&gallery.last!==revision)refreshPhotoGallery(gallery,revision);

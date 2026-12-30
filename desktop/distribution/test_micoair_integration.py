@@ -171,7 +171,90 @@ class GroundTest(unittest.TestCase):
         calls=[c.args for c in self.conn.mav.param_set_send.call_args_list if c.args[2]==b'SCR_USER1']
         self.assertEqual(len(calls),1)
         self.assertTrue(self.app.camera_uncertain.exists())
-        with self.assertRaises(ValueError):self.app.sync_micoair_photos(capture=True)
+        # A second operator click must not send another trigger without release/ready proof.
+        check.return_value='flight'
+        with patch.object(self.owner,'wait_camera_ready',side_effect=ValueError('Camera not ready')):
+            self.app.sync_micoair_photos(capture=True)
+            self.wait_done()
+        self.assertIn('Camera not ready',self.app.micoair_sync_status)
+        self.assertTrue(self.app.camera_uncertain.exists())
+        calls=[c.args for c in self.conn.mav.param_set_send.call_args_list if c.args[2]==b'SCR_USER1']
+        self.assertEqual(len(calls),1)
+
+    @patch('forestguard.check_camera_script',return_value='flight')
+    def test_recover_absent_id_then_capture_retired_id_never_reused(self,check):
+        self.mock_camera()
+        self.app.camera_uncertain.write_text('100035')
+        with patch.object(self.owner,'wait_camera_ready',side_effect=lambda after=None: time.monotonic()):
+            self.app.sync_micoair_photos(capture=True)
+            self.wait_done()
+        self.assertIn('Complete: 1 capture(s)',self.app.micoair_sync_status)
+        self.assertEqual(self.app.camera_applied['image'],100036)
+        self.assertFalse(self.app.camera_uncertain.exists())
+        self.assertEqual(self.app.camera_id_file.read_text(),'100036')
+        self.assertIn('FG_100035: absent from SD listing',self.app.micoair_issues)
+
+    @patch('forestguard.check_camera_script',return_value='flight')
+    def test_recover_complete_pair_archives_previous_and_captures_fresh(self,check):
+        self.mock_camera()
+        self.app.camera_uncertain.write_text('7')
+        old=dict(self.ftp.files)
+        with patch.object(self.owner,'wait_camera_ready',side_effect=lambda after=None: time.monotonic()):
+            self.app.sync_micoair_photos(capture=True)
+            self.wait_done()
+        self.assertIn('Complete: 1 capture(s)',self.app.micoair_sync_status)
+        self.assertEqual(self.app.camera_applied['image'],8)
+        self.assertTrue((self.app.folder/'captures'/'micoair'/'FG_000007.jpg').exists())
+        self.assertFalse(self.app.camera_uncertain.exists())
+        for name,val in old.items(): self.assertEqual(self.ftp.files[name],val)
+        self.assertEqual(self.app.rows("SELECT COUNT(*) AS n FROM app_events WHERE kind='camera_request_recovered'")[0]['n'],1)
+
+    @patch('forestguard.check_camera_script',return_value='flight')
+    def test_recover_partial_pair_preserves_original(self,check):
+        self.mock_camera()
+        self.app.camera_uncertain.write_text('9')
+        self.ftp.files['FG_000009.jpg']=b'partial'
+        with patch.object(self.owner,'wait_camera_ready',side_effect=lambda after=None: time.monotonic()):
+            self.app.sync_micoair_photos(capture=True)
+            self.wait_done()
+        self.assertIn('Complete: 1 capture(s)',self.app.micoair_sync_status)
+        self.assertEqual(self.app.camera_applied['image'],10)
+        self.assertEqual(self.ftp.files['FG_000009.jpg'],b'partial')
+        self.assertIn('FG_000009: missing JSON',self.app.micoair_issues)
+
+    @patch('forestguard.check_camera_script',return_value='flight')
+    def test_unready_camera_does_not_write_config_or_trigger(self,check):
+        self.mock_camera()
+        with patch.object(self.owner,'wait_camera_ready',side_effect=ValueError('Camera not ready')):
+            self.app.sync_micoair_photos(capture=True)
+            self.wait_done()
+        self.assertIn('Camera not ready',self.app.micoair_sync_status)
+        self.conn.mav.param_set_send.assert_not_called()
+        self.assertFalse(self.app.camera_uncertain.exists())
+
+    def test_ready_wait_rejects_stale_or_intervening_error(self):
+        o=self.owner
+        stamp=time.monotonic()
+        o.camera_ready_at=stamp-8
+        with self.assertRaisesRegex(ValueError,'Camera not ready'):
+            o.wait_camera_ready(timeout=.01)
+        o.camera_ready_at=stamp
+        self.assertEqual(o.wait_camera_ready(timeout=.01),stamp)
+        with self.assertRaisesRegex(ValueError,'Camera not ready'):
+            o.wait_camera_ready(after=stamp,timeout=.01)
+        o.receive(SimpleNamespace(get_type=lambda:'STATUSTEXT',text='FGCAM: UART profile mismatch or camera not ready'),time.monotonic())
+        self.assertEqual(o.camera_ready_at,0)
+
+    @patch('forestguard.check_camera_script',return_value='flight')
+    def test_recovery_changed_request_keeps_marker(self,check):
+        self.app.camera_uncertain.write_text('100035')
+        with patch.object(self.owner,'camera_param',side_effect=[100035,100036]), patch.object(self.owner,'wait_camera_ready',side_effect=lambda after=None:time.monotonic()):
+            self.app.sync_micoair_photos(capture=True)
+            self.wait_done()
+        self.assertIn('changed during recovery',self.app.micoair_sync_status)
+        self.assertEqual(self.app.camera_uncertain.read_text(),'100035')
+        self.conn.mav.param_set_send.assert_not_called()
+
 
     @patch('forestguard.check_camera_script')
     def test_disconnect_no_repeat(self,check):
